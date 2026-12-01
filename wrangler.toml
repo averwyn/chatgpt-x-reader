@@ -1,0 +1,4 @@
+name = "x-reader"
+main = "worker.js"
+compatibility_date = "2025-06-18"
+workers_dev = true
