@@ -8,6 +8,7 @@
     "dev:local": "node scripts/local.mjs",
     "read": "node scripts/local.mjs --read",
     "smoke:recognition": "node scripts/smoke-recognition.mjs",
+    "smoke:cloud": "node scripts/smoke-recognition.mjs --cloud",
     "smoke": "node scripts/smoke.mjs"
   }
 }

@@ -1,4 +1,5 @@
 import {webUrl} from "./x-article.js";
+import {encode} from "../media.js";
 import {recognizePictures} from "../recognition.js";
 
 export function mediaItems(post) {
@@ -65,13 +66,6 @@ function isImage({bytes,mime}) {
   if (mime === "image/png") return match(137,80,78,71,13,10,26,10);
   if (mime === "image/webp") return match(82,73,70,70) && String.fromCharCode(...bytes.slice(8,12))==="WEBP";
   return false;
-}
-
-function encode(bytes) {
-  if (bytes.toBase64) return bytes.toBase64();
-  let binary = "";
-  for (let i=0; i<bytes.length; i+=8192) binary += String.fromCharCode(...bytes.subarray(i,i+8192));
-  return btoa(binary);
 }
 
 function photos(post) {

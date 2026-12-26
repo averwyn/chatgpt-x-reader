@@ -1,5 +1,5 @@
 import {assetUrl,download} from "./x-assets.js";
-import {recognize} from "../recognition.js";
+import {recognize,recognitionErrors} from "../recognition.js";
 
 const origin = "https://video.twimg.com";
 const MiB = 1024*1024;
@@ -81,7 +81,9 @@ export async function readTranscript(video,track,options,binding) {
     const signal=AbortSignal.timeout(20000);
     const data=track ? await fragments(track,video.url,segment,signal) : await direct(video,segment,signal);
     if (data.error) return result(data.error);
-    const output=await recognize(binding,"asr",data.bytes,track ? "audio/mp4" : "video/mp4",options.speech_language);
+    const output=await recognize(binding,"asr",data.bytes,track ? "audio/mp4" : "video/mp4",
+      options.speech_language,data.duration ?? Math.round(video.duration*1000));
+    if (output.usage) info.usage=output.usage;
     if (output.no_audio) return result("no_audio");
     if (!Array.isArray(output.cues) || !Number.isFinite(output.duration_ms) || output.duration_ms<=0) return result("unavailable");
     const duration=data.duration ?? output.duration_ms;
@@ -99,5 +101,8 @@ export async function readTranscript(video,track,options,binding) {
     }
     if (!cues.length) return result(output.cues.length ? "unavailable" : "no_speech");
     return result(data.next_segment || cues.length<output.cues.length ? "partial" : "available",cues);
-  } catch (err) { return result(err.message==="size" ? "too_large" : "unavailable"); }
+  } catch (err) {
+    if (err.reason) return {...result("unavailable"),error:err.reason,coverage:recognitionErrors[err.reason]};
+    return result(err.message==="size" ? "too_large" : "unavailable");
+  }
 }

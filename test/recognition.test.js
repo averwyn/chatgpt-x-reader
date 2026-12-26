@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../worker.js";
+import {cloudRecognizer} from "../src/cloud/recognizer.js";
 
 const post = "https://x.com/example/status/42";
 const cdn = "https://video.twimg.com/amplify_video/42/";
@@ -33,7 +34,7 @@ function fixture(t,routes={},items=media) {
     return data ? new Response(data) : new Response(null,{status:404});
   });
   return {requests,jobs,async read(options,results=stub) {
-    const env = results ? {RECOGNIZER:{async fetch(req) {
+    const env = results ? {RECOGNIZER:results.fetch ? results : {async fetch(req) {
       const u=new URL(req.url);
       const task=u.pathname.slice(1);
       jobs.push({task,language:u.searchParams.get("language"),input:await req.text()});
@@ -90,6 +91,29 @@ test("image and OCR share one download, failed OCR cannot hide the photo or arti
   const empty=await f.read({include_ocr:true},{ocr:{lines:[]}});
   assert.equal(empty.ocr.status,"no_text");
   assert.equal(empty.ocr.items[0].text,"");
+});
+
+test("cloud exhaustion preserves the MCP post, attachment and original caption status, with no retry",async t=>{
+  const f=fixture(t);
+  let calls=0,record;
+  const binding=cloudRecognizer({async run() {
+    calls++;
+    throw Object.assign(Error("private details"),{internalCode:3036});
+  }},{get:()=>record,put:(_,value)=>{record=value;}},"8000");
+  const plain=await f.read({include_images:true,include_subtitles:true},binding);
+  assert.equal(plain.status,"complete");
+  assert.equal(calls,0);
+  const r=await f.read({include_images:true,include_ocr:true},binding);
+  assert.equal(r.text,"Main post");
+  assert.equal(r.ocr.items[0].error,"quota_exhausted");
+  assert.equal(r.images.status,"available");
+  assert.equal(r.blocks,2);
+  const next=await f.read({transcribe_if_missing:true},binding);
+  assert.equal(next.transcript.error,"quota_exhausted");
+  assert.equal(next.subtitles.status,"no_track");
+  assert.equal(next.status,"complete");
+  assert.doesNotMatch(JSON.stringify([r,next]),/private details/);
+  assert.equal(calls,1);
 });
 
 test("transcribe audio fragments in playlist order with an explicit language hint, never download the video variant",async t=>{

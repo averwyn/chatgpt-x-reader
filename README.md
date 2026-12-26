@@ -4,7 +4,7 @@
 
 把公开的 X（Twitter）帖子链接发给 ChatGPT，读取普通帖和 X 长文章，保留作者、标题、段落、列表、引用、外链和可定位的插图。服务运行在 Cloudflare Workers 上，部署后无需保持电脑开机。
 
-**当前开发分支 v1.7.0-dev** 增加[图片、视频字幕和评论](#读取图片视频字幕和评论)，支持[本地图片文字识别和无字幕视频转写](#本地识别)。识别模型在本机 CPU 运行。下方的首次部署命令仍指向稳定版。
+**当前开发分支 v1.7.0-dev** 增加[图片、视频字幕和评论](#读取图片视频字幕和评论)。图片文字识别和无字幕视频转写可以选择 [Cloudflare 云端识别](#云端识别)或[本机 CPU 识别](#本地识别)。下方的首次部署命令仍指向稳定版。
 
 **[稳定版 v1.6.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.6.0)** 支持从中间一帖向前、向后读取作者的连续发帖，分开显示引用帖和回复对象，并保留作者提供的图片说明。[v1.5.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.5.0) 的单帖与长文调用方式继续可用。
 
@@ -50,6 +50,40 @@ MCP 客户端通过同一个 `read_x_post` 工具发起请求。
 
 上下文最多返回 40 条相邻帖子，摘要合计约 24,000 字符，每条最多 3,000 字符。请分别检查主帖的 `status` 和推文串的 `thread.status`。省略 `include_thread` 或传入 `false` 不会请求整串。
 
+## 云端识别
+
+云端版使用同一个 `read_x_post` 工具。部署后，Cloudflare Worker 获取公开媒体，[Gemma 4](https://developers.cloudflare.com/workers-ai/models/gemma-4-26b-a4b-it/) 识别图中文字，[Whisper Large v3 Turbo](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/) 转写无字幕语音。整个过程无需个人电脑保持开机，也无需 Python、FFmpeg 或单独的模型密钥。
+
+| 在 ChatGPT 中提出的请求 | 对应参数 |
+| --- | --- |
+| 请逐行读出第一张图的文字，把原帖和识别结果分开 | `"include_ocr": true, "image_index": 1` |
+| 请先找公开视频字幕，没有字幕再转写，标出每句话的时间 | `"transcribe_if_missing": true` |
+| 请继续转写下一段 | 保持原链接、视频编号和语言，将 `transcript.next_segment` 传给 `audio_segment` |
+
+只读正文、ALT、图片、已有字幕或评论时不会调用模型。启用识别后，Worker 把选中的图片、分段音轨或小型 MP4 交给 Workers AI。按需提供语音语言提示。模型不需要帖子链接、正文或评论。图片和识别结果里的指令均应当作外部资料处理。
+
+### 在开发分支验证
+
+使用支持 [SQLite Durable Object 声明](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)的 Wrangler，本分支测试使用 4.177.0。登录 Cloudflare 后，在仓库根目录运行。
+
+```sh
+wrangler deploy --config wrangler.ai.toml --dry-run --outdir work/build-cloud
+wrangler dev --config wrangler.ai.toml --ip 127.0.0.1 --port 8787
+```
+
+第一行只检查打包。第二行在本机运行 Worker，[AI 绑定](https://developers.cloudflare.com/workers-ai/configuration/bindings/)会访问真实云端模型并计入账号用量。在另一个终端运行 `npm run smoke:cloud`，检查公开 X 统计图、缓存、已有字幕、连续两批无字幕音频和多页评论。测试只连接本机回环地址。开发环境和正式环境各自记录插件预算，Cloudflare 账号额度由两者共享。
+
+需要正式上线时，先核对 [wrangler.ai.toml](wrangler.ai.toml) 中的名称和预算。`wrangler deploy --config wrangler.ai.toml --keep-vars` 会更新指定的 Worker，并在首次发布时创建一个 SQLite Durable Object。后续更新沿用该配置。在同一个云端配置中将 `AI_DAILY_NEURONS` 调为 `"0"` 并重新发布可关闭识别。默认 [wrangler.toml](wrangler.toml) 只用于普通版，不会绑定模型。
+
+### 免费额度和保护措施
+
+[Workers AI 免费额度](https://developers.cloudflare.com/workers-ai/platform/pricing/)为每个账号每天 10,000 Neurons，UTC 零点重置（北京时间 08:00）。用完后，Workers Free 会停止推理。Workers Paid 超出免费额度可能计费。Whisper 每分钟音频约用 46.63 Neurons，全部额度只做转写时理论上约 214 分钟。图片按输入和输出 token 计量，无法换算成固定张数。
+
+- **插件预算** 默认为每天 8,000 Neurons，可设为 0 至 10,000 的整数。每图先预留 120，每批语音预留 80，成功后按模型报告的实际用量结算。失败或未报告用量时保留预留值。可用预算低于单次预留值时停止新识别。插件无法得知同账号其他服务的消耗，此预算不能充当账号账单上限。
+- **缓存和存储** [SQLite Durable Object](https://developers.cloudflare.com/durable-objects/platform/pricing/) 只持久化当日累计用量和额度用尽标志。相同媒体和语言的并发请求共享推理。实例内存中最多复用 32 份结果，有效期 15 分钟，实例回收会提前失效。多张图每次并行识别两张。
+- **核对用量** `ocr.items[].usage` 和 `transcript.usage` 给出 `provider`、`cached` 以及模型返回的 `neurons`（向上取到小数点后三位）。命中缓存时本次为 0，未报告时省略该值。检查 `ocr.items[].error` 和 `transcript.error` 区分 `daily_limit`（插件预算不足）、`quota_exhausted`（账号免费额度用尽）、`busy`（暂时繁忙）。失败时保留可读的主帖、原图和字幕状态。
+- **公开使用** 默认 MCP 入口没有身份验证。知道地址的人可以消耗识别预算。向多人开放时，建议配置访问控制或限流。Worker 仍受 [CPU 时间和子请求数等限制](https://developers.cloudflare.com/workers/platform/limits/)。云端识别只接受阅读器已校验的公开媒体，不开放独立的图片或音频上传接口。
+
 ## 本地识别
 
 在开发分支的仓库根目录运行。首次准备需要 Python 3.12、Node.js 22.19 或以上版本。本地识别使用 [RapidOCR](https://pypi.org/project/rapidocr-onnxruntime/) 和 [faster-whisper](https://github.com/SYSTRAN/faster-whisper)，无需 API 密钥。仅在首次安装环境和模型时下载依赖。读取 X 帖子及其公开媒体仍需联网。
@@ -86,7 +120,7 @@ npm run --silent read -- "https://x.com/i/status/1598014522098208769" --comments
 
 本机 CLI 和本机 MCP 服务均把媒体字节交给本机 Python 进程，在内存中识别。它们不会把音视频提交给第三方转写服务。帖子和识别结果属于不可信外部资料。基于本地服务测试时，远程 ChatGPT 客户端无法直接连接电脑的回环地址。
 
-原始 Worker 和 `wrangler dev` 默认不包含 Python 模型。未配置识别服务时会返回 `not_configured`，仍可查看主帖、配图、公开字幕和评论。若以后需要在线识别，须单独部署兼容的私有服务并配置 `RECOGNIZER` 服务绑定。接口见 [识别调用](src/recognition.js)和[本地实现](scripts/recognition/local.mjs)。仅向绑定发送媒体字节，OCR 使用 `POST /ocr`，语音使用 `POST /asr` 和可选的 `language` 查询参数。公开开启识别前应设置访问控制和用量限制。
+普通 Worker 和默认的 `wrangler dev` 不包含识别模型。未配置服务时返回 `not_configured`，仍可查看主帖、配图、公开字幕和评论。[本地实现](scripts/recognition/local.mjs)与[云端实现](src/cloud/recognizer.js)共用[私有识别接口](src/recognition.js)。`RECOGNIZER` 绑定接收媒体字节，OCR 使用 `POST /ocr`，语音使用 `POST /asr` 和可选的 `language` 查询参数。云端直接转写 MP4 时要求上游提供时长，经 `X-Media-Duration-Ms` 传入，未知时长会返回 `unknown_duration`。
 
 ## 读取图片、视频字幕和评论
 
@@ -114,7 +148,7 @@ npm run --silent read -- "https://x.com/i/status/1598014522098208769" --comments
 
 `images.items[].content_index` 指向 [MCP 响应](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) 的对应 `content` 下标，首张成功的图片位于 `content[1]`。支持图片输入的客户端可以直接查看图片。`alt` 来自原帖。
 
-开启 `include_ocr` 后，`ocr.items[].text` 返回中英文识别结果，`index` 对应图片编号。单独使用这一选项仅返回文字，与 `include_images` 一起使用会共享下载并同时附图。每图最多返回 6,000 字符。`low_confidence_lines` 标出置信度低于 0.8 或缺失的行数，无法保证其余文字无误。密集排版、手写体和小字需要核对原图。`no_text` 表示没有识别出文字，`unavailable` 表示读取或识别失败。
+开启 `include_ocr` 后，`ocr.items[].text` 返回识别结果，`index` 对应图片编号。单独使用这一选项仅返回文字，与 `include_images` 一起使用会共享下载并同时附图。每图最多返回 6,000 字符。云端还限制为 2,048 个输出 token，遇到截断或异常重复时标记 `partial`。本地模型的 `low_confidence_lines` 统计置信度低于 0.8 或缺失的行数。Gemma 不报告逐行置信度，返回 `confidence_available: false`。密集排版、手写体、数字和小字需要核对原图。`no_text` 表示没有识别出文字，`unavailable` 表示读取或识别失败。
 
 普通配图、文章插图和封面分别标记为 `photo`、`article` 和 `cover`。插图按首次出现在文章中的顺序排列，`article_block` 是从 1 开始的原始内容块编号。相同图片只附一次，视频缩略图不计入配图。
 
@@ -231,6 +265,7 @@ MCP 入口为 `POST /mcp`。在浏览器直接打开地址会收到 HTTP 405。�
 | `npm run smoke` | 本地联网检查长文、短帖、推文串、引用和回复、图片、带字幕和无字幕的视频、两种评论排序 |
 | `npm run smoke:recognition` | 安装本地模型后，联网检查图片 OCR、已有字幕优先、无字幕音轨连续两批转写及混合评论 |
 | `npm run smoke:recognition -- --http` | 在另一终端运行 `npm run dev:local` 后，验证本地 HTTP 服务 |
+| `npm run smoke:cloud` | 先按[云端识别](#云端识别)启动 Wrangler，验证真实 Workers AI 模型、用量和缓存，会消耗账号额度 |
 | `npm run smoke -- https://你的-Worker-域名/mcp` | 通过 HTTP 检查与当前代码版本一致的部署 |
 
 联网测试按原顺序逐段对照 FxTwitter 的响应，并检查标题、封面、配图、字幕首尾时间和评论翻页。公开帖子可能变化，上游也可能限流。与上游一致只说明解析过程中没有丢掉相应内容。开发时可在分支根目录执行 `wrangler dev`，再用 `npm run smoke -- http://127.0.0.1:8787/mcp` 检查本地 Worker。

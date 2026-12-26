@@ -1,0 +1,19 @@
+name = "x-reader"
+main = "worker.ai.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+AI_DAILY_NEURONS = "8000"
+
+[ai]
+binding = "AI"
+remote = true
+
+[exports.Recognition]
+type = "durable-object"
+storage = "sqlite"
+
+[[durable_objects.bindings]]
+name = "RECOGNIZER"
+class_name = "Recognition"
