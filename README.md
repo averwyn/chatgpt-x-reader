@@ -4,7 +4,9 @@
 
 把公开的 X（Twitter）帖子链接发给 ChatGPT，读取帖子、长文章、作者推文串、图片、视频字幕和公开评论。云端版运行在 Cloudflare Workers 上，可以识别图片文字、转写无字幕视频，部署后无需保持电脑开机。
 
-**[v1.7.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.7.0)**　新增[图片、视频字幕和评论](#读取图片视频字幕和评论)。图片文字识别和无字幕视频转写可选 [Cloudflare 云端识别](#云端识别)或[本机 CPU 识别](#本地识别)。普通读取默认不调用 AI。已有公开字幕时优先使用字幕。
+**[v1.7.1](https://github.com/averwyn/chatgpt-x-reader/tree/v1.7.1)**　云端版把下载图片、拼接音轨、解析评论和生成大型响应等操作移到 Durable Objects，减少入口 Worker 的 CPU 消耗。沿用 v1.7.0 的工具参数、每日预算和缓存策略。查看[处理流程与免费额度](#免费额度和保护措施)或[复测 CPU](#复测-cpu)。
+
+[v1.7.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.7.0) 新增[图片、视频字幕和评论](#读取图片视频字幕和评论)。图片文字识别和无字幕视频转写可选 [Cloudflare 云端识别](#云端识别)或[本机 CPU 识别](#本地识别)。普通读取默认不调用 AI。已有公开字幕时优先使用字幕。
 
 **从旧版升级**　保留原有服务器地址和 `read_x_post` 工具名。在 [ChatGPT Plugins](https://chatgpt.com/plugins) 的插件详情页刷新连接，再打开新对话，让客户端发现 `include_ocr`、`transcribe_if_missing` 和 `include_comments` 等新参数。[v1.6.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.6.0) 的推文串、引用与回复上下文，以及 [v1.5.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.5.0) 的单帖和长文读取方式继续可用。
 
@@ -75,6 +77,18 @@ wrangler dev --config wrangler.ai.toml --ip 127.0.0.1 --port 8787
 
 ### 免费额度和保护措施
 
+云端版按请求内容分配计算。升级 v1.7.1 沿用原来的 `Recognition` 对象、名称和 SQLite 预算记录，无需单独创建数据库。
+
+| 请求 | 入口 Worker | Durable Object 与模型 |
+| --- | --- | --- |
+| 握手、工具列表、普通单帖和长文 | 直接处理 | 不调用 |
+| 无效链接或参数 | 校验并返回错误或不可用状态 | 不调用 |
+| 推文串、配图、字幕、评论、OCR 或语音转写 | 校验参数，转发一次请求，原样传回响应流 | 对象负责上游读取、图片编码、音轨拼接、解析和完整 MCP 响应。只有显式请求识别且满足条件时才调用模型 |
+
+即使同一次工具调用选择了多张图、视频和评论，也只向同一个对象发出一次请求。模型调用在对象内部共用预算。仅使用图片或字幕功能也会消耗对象请求和运行时间。关闭 AI 预算后仍会执行这些操作。
+
+[Durable Objects 免费额度](https://developers.cloudflare.com/durable-objects/platform/pricing/)包括每天 100,000 次请求和 13,000 GB·秒。可休眠的空闲时间不计入运行时长，并发调用共享同一对象的活跃时长。[对象的单次 CPU 时间](https://developers.cloudflare.com/durable-objects/platform/limits/)默认上限为 30 秒。入口 Worker、对象和模型的额度分别统计，同账号的其他应用也会占用各自的额度。
+
 [Workers AI 免费额度](https://developers.cloudflare.com/workers-ai/platform/pricing/)为每个账号每天 10,000 Neurons，UTC 零点重置（北京时间 08:00）。用完后，Workers Free 会停止推理。Workers Paid 超出免费额度可能计费。Whisper 每分钟音频约用 46.63 Neurons，全部额度只做转写时理论上约 214 分钟。图片按输入和输出 token 计量，无法换算成固定张数。
 
 - **插件预算** 默认为每天 8,000 Neurons，可设为 0 至 10,000 的整数。每图先预留 120，每批语音预留 80，成功后按模型报告的实际用量结算。失败或未报告用量时保留预留值。可用预算低于单次预留值时停止新识别。插件无法得知同账号其他服务的消耗，此预算不能充当账号账单上限。
@@ -118,7 +132,7 @@ npm run --silent read -- "https://x.com/i/status/1598014522098208769" --comments
 
 本机 CLI 和本机 MCP 服务均把媒体字节交给本机 Python 进程，在内存中识别。它们不会把音视频提交给第三方转写服务。帖子和识别结果属于不可信外部资料。基于本地服务测试时，远程 ChatGPT 客户端无法直接连接电脑的回环地址。
 
-普通 Worker 和默认的 `wrangler dev` 不包含识别模型。未配置服务时返回 `not_configured`，仍可查看主帖、配图、公开字幕和评论。[本地实现](scripts/recognition/local.mjs)与[云端实现](src/cloud/recognizer.js)共用[私有识别接口](src/recognition.js)。`RECOGNIZER` 绑定接收媒体字节，OCR 使用 `POST /ocr`，语音使用 `POST /asr` 和可选的 `language` 查询参数。云端直接转写 MP4 时要求上游提供时长，经 `X-Media-Duration-Ms` 传入，未知时长会返回 `unknown_duration`。
+普通 Worker 和默认的 `wrangler dev` 不包含识别模型。未配置服务时返回 `not_configured`，仍可查看主帖、配图、公开字幕和评论。[本地实现](scripts/recognition/local.mjs)与[云端实现](src/cloud/recognizer.js)共用[私有识别接口](src/recognition.js)。[云端入口](src/cloud/entry.js)只向对象转发工具名、请求编号和已声明的参数。媒体字节在对象内交给私有 `POST /ocr` 或 `POST /asr` 接口。云端直接转写 MP4 时要求上游提供时长，经 `X-Media-Duration-Ms` 传入，未知时长会返回 `unknown_duration`。
 
 ## 读取图片、视频字幕和评论
 
@@ -207,7 +221,7 @@ npm run --silent read -- "https://x.com/i/status/1598014522098208769" --comments
 准备一个 Cloudflare 账号、Node.js 22.19 或更新版本以及 [Wrangler CLI](https://developers.cloudflare.com/workers/wrangler/install-and-update/)。项目无需额外的运行时 npm 依赖。
 
 ```sh
-git clone --branch v1.7.0 https://github.com/averwyn/chatgpt-x-reader.git
+git clone --branch v1.7.1 https://github.com/averwyn/chatgpt-x-reader.git
 cd chatgpt-x-reader
 npm test
 wrangler login
@@ -267,13 +281,26 @@ MCP 入口为 `POST /mcp`。在浏览器直接打开地址会收到 HTTP 405。�
 | `npm run smoke:recognition -- --http` | 在另一终端运行 `npm run dev:local` 后，验证本地 HTTP 服务 |
 | `npm run smoke:cloud` | 先按[云端识别](#云端识别)启动 Wrangler，验证真实 Workers AI 模型、用量和缓存，会消耗账号额度 |
 | `npm run smoke:cloud -- https://你的-Worker-域名/mcp` | 通过正式端点检查云端识别，会消耗该 Worker 的预算和账号额度。仅用于自己管理的服务 |
+| `npm run smoke:cpu -- https://你的-Worker-域名/mcp` | 在三个独立的 UTC 分钟内分别检查无字幕语音、单图和三图长文，会消耗该服务的识别额度 |
 | `npm run smoke -- https://你的-Worker-域名/mcp` | 通过 HTTP 检查与当前代码版本一致的部署 |
 
 联网测试按原顺序逐段对照 FxTwitter 的响应，并检查标题、封面、配图、字幕首尾时间和评论翻页。公开帖子可能变化，上游也可能限流。与上游一致只说明解析过程中没有丢掉相应内容。开发时可在分支根目录执行 `wrangler dev`，再用 `npm run smoke -- http://127.0.0.1:8787/mcp` 检查本地 Worker。
 
 云端识别版升级时，先用 `wrangler deployments status --config wrangler.ai.toml` 记录线上版本，按上面的步骤验证，再执行 `wrangler deploy --config wrangler.ai.toml --keep-vars`。首次启用会新增持久化资源，后续保留同一份配置。需要暂停识别时可把预算设为 0 并重新部署，保留预算记录和普通读取功能。
 
-测试脚本打印的毫秒数是客户端等待时间。[Workers Free 的 10 毫秒 CPU 限制](https://developers.cloudflare.com/workers/platform/limits/)只计算 Worker 执行代码的时间，等待网络响应的时间另计。上线后在 Cloudflare 的 [Metrics](https://developers.cloudflare.com/workers/observability/metrics-and-analytics/) 中按时间段查看 CPU 和错误。同时检查识别状态和返回内容，HTTP 200 也可能只取得主帖。
+### 复测 CPU
+
+对自己管理的云端版运行 `npm run smoke:cpu -- https://你的-Worker-域名/mcp`。脚本等到下一个 UTC 分钟再开始，每组发两次请求，按顺序记录起止时间、识别结果条数、客户端耗时和模型用量。测试期间尽量避免其他流量，若上游超时跨分钟，需检查相邻窗口。
+
+| 测试样本 | 同一分钟内的两次请求 |
+| --- | --- |
+| [无字幕朗读视频](https://x.com/i/status/2012490445998129463) | 从第 33 个音频片段开始连续转写两批，覆盖第 96～192 秒 |
+| [单张统计图](https://x.com/i/status/2122980933049389144) | 单独识别第一张图并立即重读，检查图中标题、坐标轴、数字和缓存 |
+| [三图长文](https://x.com/i/status/2010751592346030461) | 同时请求原图和文字识别，立即重读三张图，核对响应块与缓存 |
+
+在 Cloudflare [Metrics](https://developers.cloudflare.com/workers/observability/metrics-and-analytics/) 中选择活跃部署版本、过去 30 分钟，按上述时间核对每分钟的 CPU P50、P99、HTTP 状态和错误。每组只有两个样本，适合对照指定请求，不能用来预测高并发时的表现。缓存命中会降低识别成本，实例回收后可能失效。
+
+脚本打印的毫秒数是客户端等待时间。[Workers Free 的 10 毫秒 CPU 限制](https://developers.cloudflare.com/workers/platform/limits/)只计算入口 Worker 执行代码的时间，等待网络响应的时间另计。查看对象和模型用量时，请分别打开 Durable Objects 和 Workers AI 的对应面板。同时检查识别状态和返回内容，HTTP 200 也可能只取得主帖。
 
 ## 扩展平台
 

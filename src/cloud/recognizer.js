@@ -25,6 +25,7 @@ function aiError(err) {
 // held across the network call. Never persist media, digests or transcripts.
 export function cloudRecognizer(ai,storage,dailyLimit,now=Date.now) {
   const limit=Number(dailyLimit);
+  const enabled=!!ai && !!storage && Number.isInteger(limit) && limit>=1 && limit<=10000;
   const pending=new Map(),cache=new Map();
 
   async function execute(key,task,bytes,mime,language) {
@@ -58,8 +59,8 @@ export function cloudRecognizer(ai,storage,dailyLimit,now=Date.now) {
     return result;
   }
 
-  return {async fetch(request) {
-    if (!ai || !storage || !Number.isInteger(limit) || limit<1 || limit>10000) return failure("not_configured");
+  return {enabled,async fetch(request) {
+    if (!enabled) return failure("not_configured");
     const url=new URL(request.url);
     const task=url.pathname.slice(1);
     const language=url.searchParams.get("language");

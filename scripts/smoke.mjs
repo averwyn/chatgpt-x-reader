@@ -28,7 +28,7 @@ async function call(method,params) {
 
 const initialized = await call("initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"reader-smoke",version:"1.0.0"}});
 console.log("MCP",initialized.serverInfo);
-assert.equal(initialized.serverInfo.version,"1.7.0");
+assert.equal(initialized.serverInfo.version,"1.7.1");
 const reader = (await call("tools/list")).tools.find(t => t.name==="read_x_post");
 for (const option of ["include_thread","include_images","include_subtitles","include_comments","include_ocr","transcribe_if_missing"]) {
   assert.equal(reader?.inputSchema.properties[option]?.type,"boolean");

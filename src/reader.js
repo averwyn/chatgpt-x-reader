@@ -42,6 +42,11 @@ export function createReader(adapters, serverInfo) {
           let data;
           try {
             const target = adapter.parse(args.url.trim(),args);
+            // Forward the completed MCP response directly, including large
+            // image blocks. Only the public cloud entry injects this hook.
+            if (target && typeof env.offload==="function" && adapter.needsCompute?.(target)) {
+              return await env.offload(msg.id,adapter,args);
+            }
             data = target ? await adapter.read(target,env) : {status:"unavailable", coverage:adapter.invalidUrl};
           } catch {
             data = {status:"unavailable", coverage:"读取失败，未取得可验证的正文。"};
