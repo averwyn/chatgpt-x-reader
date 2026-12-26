@@ -1,0 +1,10 @@
+{
+  "name": "chatgpt-x-reader",
+  "version": "1.5.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "smoke": "node scripts/smoke.mjs"
+  }
+}
