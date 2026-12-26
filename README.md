@@ -4,7 +4,9 @@
 
 把公开的 X（Twitter）帖子链接发给 ChatGPT，读取普通帖和 X 长文章，保留作者、标题、段落、列表、引用、外链和可定位的插图。服务运行在 Cloudflare Workers 上，部署后无需保持电脑开机。
 
-**v1.6.0-dev 开发分支** 在 [v1.5.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.5.0) 的长文读取功能上增加了按需读取同一作者的推文串、区分回复与引用、保留媒体说明等能力。下文中的新参数只适用于本分支构建的 Worker。
+**v1.6.0** 支持从中间一帖向前、向后读取作者的连续发帖，分开显示引用帖和回复对象，并保留作者提供的图片说明。[v1.5.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.5.0) 的单帖与长文调用方式继续可用。
+
+**从 v1.5 升级**　部署新版本后，在 [ChatGPT Plugins](https://chatgpt.com/plugins) 的插件详情页刷新连接，再打开新对话。这样客户端可以发现新增的可选参数 `include_thread`。原有服务器地址和工具名保持不变。
 
 ## 在 ChatGPT 中使用
 
@@ -20,7 +22,13 @@
 
 ### 读取作者的连续发帖
 
-例如，在 ChatGPT 中发出「请按顺序读完这位作者的推文串，把引用内容单独说明」并附上中间一帖。MCP 客户端可使用同一个 `read_x_post` 工具。
+可以从中间一帖开始。在 ChatGPT 中试试这条请求。
+
+> 请按顺序读完这位作者的推文串，把引用内容单独说明。如果有缺失，请标出缺口。
+>
+> https://x.com/gro_tsen/status/1586032274130104325
+
+MCP 客户端通过同一个 `read_x_post` 工具发起请求。
 
 ```json
 {
@@ -40,16 +48,19 @@
 
 上下文最多返回 40 条相邻帖子，摘要合计约 24,000 字符，每条最多 3,000 字符。请分别检查主帖的 `status` 和推文串的 `thread.status`。省略 `include_thread` 或传入 `false` 不会请求整串。
 
-## 开发分支测试与连接
+## 首次部署与连接
 
-从已检出本开发分支的项目目录运行以下命令，使用 Node.js 22.19 或更新版本和 [Wrangler CLI](https://developers.cloudflare.com/workers/wrangler/install-and-update/)。无需额外的运行时 npm 依赖。
+准备一个 Cloudflare 账号、Node.js 22.19 或更新版本以及 [Wrangler CLI](https://developers.cloudflare.com/workers/wrangler/install-and-update/)。项目无需额外的运行时 npm 依赖。
 
 ```sh
+git clone --branch v1.6.0 https://github.com/averwyn/chatgpt-x-reader.git
+cd chatgpt-x-reader
 npm test
-wrangler dev --local
+wrangler login
+wrangler deploy --keep-vars
 ```
 
-部署前请先通过 `wrangler login` 登录，确认 [wrangler.toml](wrangler.toml) 中的名称。如果同一账号下已有同名 Worker，可用不同名称单独部署开发版。首次部署使用 `wrangler deploy --keep-vars`，更新已有服务请参阅下方的升级步骤。部署完成后，把输出的 HTTPS 地址加上 `/mcp`。
+部署前确认 [wrangler.toml](wrangler.toml) 中的 Worker 名称。若已有同名服务，请先检查更新目标，或换用不同名称。已有服务的升级和回退步骤见下文。部署完成后，把输出的 HTTPS 地址加上 `/mcp`。
 
 1. 打开 [ChatGPT Plugins](https://chatgpt.com/plugins)，选择 **+ → Add custom MCP server**。
 2. 填入下表信息。阅读页面中的权限及风险说明后，创建并安装插件。
@@ -58,7 +69,7 @@ wrangler dev --local
 | 字段 | 建议填写 |
 | --- | --- |
 | 名称 | X Reader |
-| 描述 | 读取公开 X 帖子和长文章，标明正文是否完整，供 ChatGPT 总结、翻译或讨论。 |
+| 描述 | 读取公开 X 帖子、长文章和作者的推文串，分开显示引用和回复，标注内容缺失。 |
 | 图标 | [assets/icon.png](assets/icon.png) |
 | 服务器 URL | `https://你的-Worker-域名/mcp` |
 | 身份验证 | None |
@@ -90,7 +101,7 @@ MCP 入口为 `POST /mcp`。在浏览器直接打开地址会收到 HTTP 405。�
 | `media_only` | 只有媒体链接 | 不推测图片或视频内容 |
 | `unavailable` | 链接无效或未取得有效内容 | MCP 返回 `isError: true`，查看 `coverage` 和可用的 `upstream_errors` |
 
-服务优先查询 [FxTwitter v2](https://docs.fxembed.com/api/twitter/operations/2statusid/)。需要补充时，并发尝试兼容接口、VxTwitter 和 Jina 转发，最后比较 Microlink 和两个 X 嵌入接口的预览。每组最多等待 5.5 秒，总预算 16 秒。每个来源都要核对帖子编号，`source` 和 `provider` 标明选用的路径和服务。
+普通请求优先查询 [FxTwitter v2](https://docs.fxembed.com/api/twitter/operations/2statusid/)。请求推文串时优先使用推文串接口，最多等待 4 秒，失败后仍尝试读取主帖。需要补充时，并发尝试兼容接口、VxTwitter 和 Jina 转发，最后比较 Microlink 和两个 X 嵌入接口的预览。每组最多等待 5.5 秒，总预算 16 秒。每个来源都要核对帖子编号，`source` 和 `provider` 标明选用的路径和服务。
 
 ## 测试与更新
 

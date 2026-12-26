@@ -28,8 +28,9 @@ async function call(method,params) {
 
 const initialized = await call("initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"reader-smoke",version:"1.0.0"}});
 console.log("MCP",initialized.serverInfo);
-assert.equal(initialized.serverInfo.version,"1.6.0-dev");
-assert.ok((await call("tools/list")).tools.some(t => t.name==="read_x_post"));
+assert.equal(initialized.serverInfo.version,"1.6.0");
+const reader = (await call("tools/list")).tools.find(t => t.name==="read_x_post");
+assert.equal(reader?.inputSchema.properties.include_thread?.type,"boolean");
 const cases = [
   ["thedankoe","2010751592346030461",30000],
   ["mattshumer_","2021256989876109403",25000],
@@ -87,6 +88,7 @@ for (const [user,id,before,after,first,last] of [
   console.log({id,source:data.source,status:ctx?.status,before:ctx?.before.length,after:ctx?.after.length,
     quote:data.quote?.id,replyTo:data.reply_to?.id,errors:data.upstream_errors});
   if (result.isError || !ctx || ctx.status==="unavailable") {process.exitCode=1; continue;}
+  assert.equal(data.url,"https://x.com/i/status/"+id);
   assert.equal(ctx.before.length,before);
   assert.equal(ctx.after.length,after);
   const sequence = [...ctx.before,{id,author:data.author},...ctx.after];
