@@ -1,6 +1,6 @@
 {
   "name": "chatgpt-x-reader",
-  "version": "1.7.0-dev",
+  "version": "1.7.0",
   "private": true,
   "type": "module",
   "scripts": {

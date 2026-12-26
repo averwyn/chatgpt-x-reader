@@ -151,7 +151,7 @@ test("invalid domains and unimplemented platforms do not trigger any upstream ca
 
 test("the legacy MCP name is preserved, with no dummy platforms advertised",async()=>{
   const init = await rpc("initialize",{protocolVersion:"2025-06-18"});
-  assert.equal(init.result.serverInfo.version,"1.7.0-dev");
+  assert.equal(init.result.serverInfo.version,"1.7.0");
   assert.equal(init.result.protocolVersion,"2025-06-18");
   assert.deepEqual((await rpc("tools/list")).result.tools.map(t=>t.name),["read_x_post"]);
   assert.equal((await rpc("tools/call",{name:"read_reddit_post",arguments:{url:postUrl}})).error.code,-32602);

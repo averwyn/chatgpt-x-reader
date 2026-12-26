@@ -1,23 +1,35 @@
 // Explicit opt-in check using real public X media and local or cloud models.
-// Logs counts only. Never send these calls to the deployed public Worker.
+// Defaults to loopback. Only --cloud with an explicit HTTPS endpoint can
+// spend the deployed Worker's allowance. Do not log URLs or extracted text.
 import assert from "node:assert/strict";
 import worker from "../worker.js";
 import {localRecognizer} from "./recognition/local.mjs";
 
 const cloud=process.argv.includes("--cloud");
 const http=cloud || process.argv.includes("--http");
+const endpoint=cloud && process.argv[process.argv.indexOf("--cloud")+1];
+const target=new URL(endpoint || "http://127.0.0.1:8787/mcp");
+if (endpoint && (target.protocol!=="https:" || target.pathname!=="/mcp" ||
+    target.search || target.hash || target.username || target.password)) {
+  throw Error("Expected an HTTPS MCP endpoint without credentials or query parameters");
+}
 const recognizer=http ? undefined : localRecognizer();
 let seq=0;
 async function read(id,args) {
-  const request = new Request("http://127.0.0.1:8787/mcp",{
+  const request = new Request(target,{
     method:"POST",redirect:"manual",signal:AbortSignal.timeout(150000),
     headers:{"content-type":"application/json"},
     body:JSON.stringify({jsonrpc:"2.0",id:++seq,method:"tools/call",
       params:{name:"read_x_post",arguments:{url:"https://x.com/i/status/"+id,...args}}})
   });
+  const start=performance.now();
   const response=http ? await fetch(request) : await worker.fetch(request,{RECOGNIZER:recognizer});
-  assert.equal(response.status,200);
+  if (response.status!==200) {
+    const exceeded=/\b1102\b|exceeded resource limits/i.test(await response.text());
+    throw Error("MCP request "+seq+" HTTP "+response.status+(exceeded ? " (Worker resource limit)" : ""));
+  }
   const {result,error}=await response.json();
+  if (cloud) console.log("MCP request",seq,"elapsed",Math.round(performance.now()-start),"ms");
   assert.ok(!error && !result.isError && result.content.length===1,"Expected text-only MCP response");
   return JSON.parse(result.content[0].text);
 }

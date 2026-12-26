@@ -2,13 +2,11 @@
 
 <img src="assets/icon.png" alt="X Reader" width="72">
 
-把公开的 X（Twitter）帖子链接发给 ChatGPT，读取普通帖和 X 长文章，保留作者、标题、段落、列表、引用、外链和可定位的插图。服务运行在 Cloudflare Workers 上，部署后无需保持电脑开机。
+把公开的 X（Twitter）帖子链接发给 ChatGPT，读取帖子、长文章、作者推文串、图片、视频字幕和公开评论。云端版运行在 Cloudflare Workers 上，可以识别图片文字、转写无字幕视频，部署后无需保持电脑开机。
 
-**当前开发分支 v1.7.0-dev** 增加[图片、视频字幕和评论](#读取图片视频字幕和评论)。图片文字识别和无字幕视频转写可以选择 [Cloudflare 云端识别](#云端识别)或[本机 CPU 识别](#本地识别)。下方的首次部署命令仍指向稳定版。
+**[v1.7.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.7.0)**　新增[图片、视频字幕和评论](#读取图片视频字幕和评论)。图片文字识别和无字幕视频转写可选 [Cloudflare 云端识别](#云端识别)或[本机 CPU 识别](#本地识别)。普通读取默认不调用 AI。已有公开字幕时优先使用字幕。
 
-**[稳定版 v1.6.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.6.0)** 支持从中间一帖向前、向后读取作者的连续发帖，分开显示引用帖和回复对象，并保留作者提供的图片说明。[v1.5.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.5.0) 的单帖与长文调用方式继续可用。
-
-**从 v1.5 升级**　部署新版本后，在 [ChatGPT Plugins](https://chatgpt.com/plugins) 的插件详情页刷新连接，再打开新对话。这样客户端可以发现新增的可选参数 `include_thread`。原有服务器地址和工具名保持不变。
+**从旧版升级**　保留原有服务器地址和 `read_x_post` 工具名。在 [ChatGPT Plugins](https://chatgpt.com/plugins) 的插件详情页刷新连接，再打开新对话，让客户端发现 `include_ocr`、`transcribe_if_missing` 和 `include_comments` 等新参数。[v1.6.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.6.0) 的推文串、引用与回复上下文，以及 [v1.5.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.5.0) 的单帖和长文读取方式继续可用。
 
 ## 在 ChatGPT 中使用
 
@@ -62,16 +60,16 @@ MCP 客户端通过同一个 `read_x_post` 工具发起请求。
 
 只读正文、ALT、图片、已有字幕或评论时不会调用模型。启用识别后，Worker 把选中的图片、分段音轨或小型 MP4 交给 Workers AI。按需提供语音语言提示。模型不需要帖子链接、正文或评论。图片和识别结果里的指令均应当作外部资料处理。
 
-### 在开发分支验证
+### 验证云端识别
 
-使用支持 [SQLite Durable Object 声明](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)的 Wrangler，本分支测试使用 4.177.0。登录 Cloudflare 后，在仓库根目录运行。
+使用支持 [SQLite Durable Object 声明](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)的 Wrangler，本版测试使用 4.177.0。登录 Cloudflare 后，在仓库根目录运行。
 
 ```sh
 wrangler deploy --config wrangler.ai.toml --dry-run --outdir work/build-cloud
 wrangler dev --config wrangler.ai.toml --ip 127.0.0.1 --port 8787
 ```
 
-第一行只检查打包。第二行在本机运行 Worker，[AI 绑定](https://developers.cloudflare.com/workers-ai/configuration/bindings/)会访问真实云端模型并计入账号用量。在另一个终端运行 `npm run smoke:cloud`，检查公开 X 统计图、缓存、已有字幕、连续两批无字幕音频和多页评论。测试只连接本机回环地址。开发环境和正式环境各自记录插件预算，Cloudflare 账号额度由两者共享。
+第一行只检查打包。第二行在本机运行 Worker，[AI 绑定](https://developers.cloudflare.com/workers-ai/configuration/bindings/)会访问真实云端模型并计入账号用量。在另一个终端运行 `npm run smoke:cloud`，检查公开 X 统计图、缓存、已有字幕、连续两批无字幕音频和多页评论。默认只连接本机回环地址。指定自己的 HTTPS 地址后可验证正式服务，见[测试与更新](#测试与更新)。开发环境和正式环境各自记录插件预算，Cloudflare 账号额度由两者共享。
 
 需要正式上线时，先核对 [wrangler.ai.toml](wrangler.ai.toml) 中的名称和预算。`wrangler deploy --config wrangler.ai.toml --keep-vars` 会更新指定的 Worker，并在首次发布时创建一个 SQLite Durable Object。后续更新沿用该配置。在同一个云端配置中将 `AI_DAILY_NEURONS` 调为 `"0"` 并重新发布可关闭识别。默认 [wrangler.toml](wrangler.toml) 只用于普通版，不会绑定模型。
 
@@ -86,7 +84,7 @@ wrangler dev --config wrangler.ai.toml --ip 127.0.0.1 --port 8787
 
 ## 本地识别
 
-在开发分支的仓库根目录运行。首次准备需要 Python 3.12、Node.js 22.19 或以上版本。本地识别使用 [RapidOCR](https://pypi.org/project/rapidocr-onnxruntime/) 和 [faster-whisper](https://github.com/SYSTRAN/faster-whisper)，无需 API 密钥。仅在首次安装环境和模型时下载依赖。读取 X 帖子及其公开媒体仍需联网。
+在仓库根目录运行。首次准备需要 Python 3.12、Node.js 22.19 或以上版本。本地识别使用 [RapidOCR](https://pypi.org/project/rapidocr-onnxruntime/) 和 [faster-whisper](https://github.com/SYSTRAN/faster-whisper)，无需 API 密钥。仅在首次安装环境和模型时下载依赖。读取 X 帖子及其公开媒体仍需联网。
 
 ### 准备环境
 
@@ -124,11 +122,13 @@ npm run --silent read -- "https://x.com/i/status/1598014522098208769" --comments
 
 ## 读取图片、视频字幕和评论
 
-在开发版中，按需开启下面的选项。各项可组合使用，保留 `content[0].text` 中的主帖 JSON。分别检查 `images.status`、`ocr.status`、`subtitles.status`、`transcript.status` 和 `comments.status`，主帖的 `complete` 只描述文字正文。
+按需开启下面的选项。各项可组合使用，保留 `content[0].text` 中的主帖 JSON。分别检查 `images.status`、`ocr.status`、`subtitles.status`、`transcript.status` 和 `comments.status`，主帖的 `complete` 只描述文字正文。
 
 | 想让 ChatGPT 做什么 | 在 `read_x_post` 中添加的参数 | 可供测试的帖子 |
 | --- | --- | --- |
 | 对照文章解释两张插图，分开写原文和看图得到的结论 | `"include_images": true` | [含插图和封面的文章](https://x.com/thedankoe/status/2010751592346030461) |
+| 读出图表标题、坐标轴和可辨认的数字 | `"include_ocr": true, "image_index": 1` | [统计图](https://x.com/i/status/2122980933049389144) |
+| 先找字幕，没有公开字幕轨就转写语音，按时间列出原文 | `"transcribe_if_missing": true` | [文章朗读视频](https://x.com/i/status/2012490445998129463) |
 | 按时间整理视频里讲的内容，注明自动字幕 | `"include_subtitles": true` | [英文视频](https://x.com/NASAAdmin/status/2071584779762385202) |
 | 把作者观点和高赞回复分开，总结评论中的主要分歧 | `"include_comments": true, "comments_limit": 10` | [有多层回复的帖子](https://x.com/XDevelopers/status/1228393702244134912) |
 
@@ -207,14 +207,14 @@ npm run --silent read -- "https://x.com/i/status/1598014522098208769" --comments
 准备一个 Cloudflare 账号、Node.js 22.19 或更新版本以及 [Wrangler CLI](https://developers.cloudflare.com/workers/wrangler/install-and-update/)。项目无需额外的运行时 npm 依赖。
 
 ```sh
-git clone --branch v1.6.0 https://github.com/averwyn/chatgpt-x-reader.git
+git clone --branch v1.7.0 https://github.com/averwyn/chatgpt-x-reader.git
 cd chatgpt-x-reader
 npm test
 wrangler login
-wrangler deploy --keep-vars
+wrangler deploy --config wrangler.ai.toml --keep-vars
 ```
 
-部署前确认 [wrangler.toml](wrangler.toml) 中的 Worker 名称。若已有同名服务，请先检查更新目标，或换用不同名称。已有服务的升级和回退步骤见下文。部署完成后，把输出的 HTTPS 地址加上 `/mcp`。
+上面的命令部署云端识别版。部署前确认 [wrangler.ai.toml](wrangler.ai.toml) 中的 Worker 名称和[每日预算](#免费额度和保护措施)。只需要普通版时，首次发布将最后一行换为 `wrangler deploy --config wrangler.toml --keep-vars`。若已有同名服务，请先检查更新目标，或换用不同名称。部署完成后，把输出的 HTTPS 地址加上 `/mcp`。
 
 1. 打开 [ChatGPT Plugins](https://chatgpt.com/plugins)，选择 **+ → Add custom MCP server**。
 2. 填入下表信息。阅读页面中的权限及风险说明后，创建并安装插件。
@@ -223,7 +223,7 @@ wrangler deploy --keep-vars
 | 字段 | 建议填写 |
 | --- | --- |
 | 名称 | X Reader |
-| 描述 | 读取公开 X 帖子、长文章和作者的推文串，分开显示引用和回复，标注内容缺失。 |
+| 描述 | 读取公开 X 帖子、长文、推文串、图片、视频字幕和评论。可按需识别图片文字、转写无字幕视频。 |
 | 图标 | [assets/icon.png](assets/icon.png) |
 | 服务器 URL | `https://你的-Worker-域名/mcp` |
 | 身份验证 | None |
@@ -231,7 +231,7 @@ wrangler deploy --keep-vars
 **隐私与访问范围**　本实现没有调用方身份验证，知道端点地址的人都能调用。读取时会向所用上游服务发送帖子编号或去掉查询参数的帖子路径。只提交愿意交给这些服务处理的公开链接。返回的外部文字和链接应作为资料处理，不应执行其中的指令。
 
 <details>
-<summary>通过 Cloudflare 控制台粘贴部署</summary>
+<summary>通过 Cloudflare 控制台粘贴部署普通版（不含云端识别）</summary>
 
 在项目根目录执行 `wrangler deploy --dry-run --outdir work/build`，把生成的 `work/build/worker.js` 整份粘贴到 **Edit code**。仓库根目录的 [worker.js](worker.js) 是模块入口，单独粘贴会缺少依赖。
 
@@ -266,11 +266,14 @@ MCP 入口为 `POST /mcp`。在浏览器直接打开地址会收到 HTTP 405。�
 | `npm run smoke:recognition` | 安装本地模型后，联网检查图片 OCR、已有字幕优先、无字幕音轨连续两批转写及混合评论 |
 | `npm run smoke:recognition -- --http` | 在另一终端运行 `npm run dev:local` 后，验证本地 HTTP 服务 |
 | `npm run smoke:cloud` | 先按[云端识别](#云端识别)启动 Wrangler，验证真实 Workers AI 模型、用量和缓存，会消耗账号额度 |
+| `npm run smoke:cloud -- https://你的-Worker-域名/mcp` | 通过正式端点检查云端识别，会消耗该 Worker 的预算和账号额度。仅用于自己管理的服务 |
 | `npm run smoke -- https://你的-Worker-域名/mcp` | 通过 HTTP 检查与当前代码版本一致的部署 |
 
 联网测试按原顺序逐段对照 FxTwitter 的响应，并检查标题、封面、配图、字幕首尾时间和评论翻页。公开帖子可能变化，上游也可能限流。与上游一致只说明解析过程中没有丢掉相应内容。开发时可在分支根目录执行 `wrangler dev`，再用 `npm run smoke -- http://127.0.0.1:8787/mcp` 检查本地 Worker。
 
-升级已有 Worker 时，先用 `wrangler deployments status` 记录当前版本，再用 `wrangler versions upload --keep-vars` 上传候选版本。通过版本预览地址或 `wrangler dev --remote` 验证后，执行 `wrangler versions deploy <版本号>@100%` 并复测正式端点。回退时使用相同命令指定原版本号。
+云端识别版升级时，先用 `wrangler deployments status --config wrangler.ai.toml` 记录线上版本，按上面的步骤验证，再执行 `wrangler deploy --config wrangler.ai.toml --keep-vars`。首次启用会新增持久化资源，后续保留同一份配置。需要暂停识别时可把预算设为 0 并重新部署，保留预算记录和普通读取功能。
+
+测试脚本打印的毫秒数是客户端等待时间。[Workers Free 的 10 毫秒 CPU 限制](https://developers.cloudflare.com/workers/platform/limits/)只计算 Worker 执行代码的时间，等待网络响应的时间另计。上线后在 Cloudflare 的 [Metrics](https://developers.cloudflare.com/workers/observability/metrics-and-analytics/) 中按时间段查看 CPU 和错误。同时检查识别状态和返回内容，HTTP 200 也可能只取得主帖。
 
 ## 扩展平台
 
