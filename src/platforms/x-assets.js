@@ -1,3 +1,20 @@
+import {webUrl} from "./x-article.js";
+
+export function mediaItems(post) {
+  return Array.isArray(post.media?.all) ? post.media.all :
+    Array.isArray(post.media_extended) ? post.media_extended : [];
+}
+
+export function mediaDetails(items) {
+  return items.flatMap(item=>{
+    const url = webUrl(item?.url);
+    if (!url) return [];
+    const value = item.altText ?? item.alt_text ?? item.alt;
+    const alt = typeof value==="string" ? value.trim() : "";
+    return [{url,type:item.type,alt:alt || undefined,thumbnail:webUrl(item.thumbnail_url)}];
+  });
+}
+
 // Check both the declared length and the bytes actually read, including
 // chunked or transparently decompressed bodies. Never follow a redirect.
 export async function download(url, signal, maxBytes, headers) {
@@ -58,8 +75,14 @@ function encode(bytes) {
 
 function photos(post) {
   const details = new Map(post.media_details?.map(item=>[item.url,item]));
+  const blocks = new Map();
+  for (const {url,block} of post.illustrations ?? []) {
+    if (!blocks.has(url)) blocks.set(url,block);
+  }
   const images = new Map();
-  for (const url of [...(post.media ?? []),post.cover]) {
+  // Article media_entities can be in upload order. Follow the actual
+  // article blocks before considering unplaced attachments and the cover.
+  for (const url of [...details.keys(),...blocks.keys(),...(post.media ?? []),post.cover]) {
     if (!url) continue;
     const item = details.get(url);
     if (item?.type && !["photo","image"].includes(item.type)) continue;
@@ -68,27 +91,40 @@ function photos(post) {
     if (!safe && !item?.type && url !== post.cover && !post.article) continue;
     if (safe) src.searchParams.set("name","medium");
     const key = src?.href ?? url;
-    if (!images.has(key)) images.set(key,{url,alt:item?.alt,src:safe ? src : undefined});
+    const kind = blocks.has(url) ? "article" : url===post.cover ? "cover" : "photo";
+    if (!images.has(key)) images.set(key,{url,kind,article_block:blocks.get(url),alt:item?.alt,src:safe ? src : undefined});
   }
   return [...images.values()];
 }
 
-export async function readImages(post, index, signal) {
+async function imageFile(src,single,signal) {
+  // Keep a four-image response within 2 MiB before base64 encoding. A
+  // focused read can spend more of the budget on a legible screenshot.
+  const sizes = single ? ["large","medium","small"] : ["medium","small"];
+  for (const size of sizes) {
+    try {
+      src.searchParams.set("name",size);
+      return await download(src,signal,(size==="large" ? 1536 : 512)*1024);
+    } catch (err) {
+      if (err.message!=="size" || signal.aborted || size==="small") throw err;
+    }
+  }
+}
+
+export async function readImages(post, index, signal, slot) {
   const all = photos(post);
+  if (slot && index===undefined) {
+    const detail = post.media_details?.[slot-1];
+    index = detail ? all.findIndex(p=>p.url===detail.url)+1 : slot;
+    if (!index) index = all.length+1;
+  }
   const start = (index ?? 1)-1;
   const selected = all.slice(start,start+(index ? 1 : 4));
-  const results = await Promise.all(selected.map(async ({src,url,alt},i)=>{
-    const item = {index:start+i+1,url,alt};
+  const results = await Promise.all(selected.map(async ({src,...fields},i)=>{
+    const item = {index:start+i+1,...fields};
     if (!src) return {item:{...item,error:"unsupported_source"}};
     try {
-      let file;
-      try {
-        file = await download(src,signal,512*1024);
-      } catch (err) {
-        if (err.message!=="size" || signal.aborted) throw err;
-        src.searchParams.set("name","small");
-        file = await download(src,signal,512*1024);
-      }
+      const file = await imageFile(src,!!index,signal);
       if (!isImage(file)) return {item:{...item,error:"invalid_image"}};
       item.size = src.searchParams.get("name");
       return {item,block:{type:"image",mimeType:file.mime,data:encode(file.bytes)}};
@@ -102,9 +138,10 @@ export async function readImages(post, index, signal) {
     if (block) item.content_index = contentBlocks.push(block);
     return item;
   });
-  const status = !items.length ? "no_images" : !contentBlocks.length ? "unavailable" :
+  const status = !all.length ? "no_images" : !items.length ? "out_of_range" : !contentBlocks.length ? "unavailable" :
     contentBlocks.length < (index ? 1 : all.length) ? "partial" : "available";
   const coverage = {
+    out_of_range:"指定位置没有可选图片，请核对编号。",
     no_images:"未找到对应图片。",unavailable:"未能取得所选图片，不能据链接或说明推断图中内容。",
     partial:"部分图片未附上。可用 image_index 单独读取其他图片。",
     available:"图片已附在 MCP 响应中。按 content_index 对应图片，alt 仅为原有文字说明。"

@@ -44,9 +44,10 @@ export function renderArticle(article) {
     if (url) media.set(String(item.media_id ?? item.id), url);
   }
 
-  const parts = [];
+  const parts = [], illustrations = [];
   let previousType, number = 0, missing = 0, textBlocks = 0;
-  for (const block of Array.isArray(blocks) ? blocks : []) {
+  const content = Array.isArray(blocks) ? blocks : [];
+  for (const [index,block] of content.entries()) {
     if (typeof block?.text !== "string") { missing++; continue; }
     const type = block.type;
     let text = inlineText(block, entities).trim();
@@ -58,8 +59,10 @@ export function renderArticle(article) {
         if (entity?.type === "MEDIA") {
           for (const item of entity.data?.mediaItems ?? []) {
             const url = media.get(String(item.mediaId));
-            if (url) embeds.push("![Image](" + markdownUrl(url) + ")");
-            else missing++;
+            if (url) {
+              embeds.push("![Image](" + markdownUrl(url) + ")");
+              illustrations.push({url,block:index+1});
+            } else missing++;
           }
         }
       }
@@ -87,8 +90,9 @@ export function renderArticle(article) {
     title: typeof article.title === "string" ? article.title.trim() : undefined,
     cover: webUrl(article.cover_media?.media_info?.original_img_url),
     media: [...media.values()],
+    illustrations,
     markdown: textBlocks ? parts.join("") : "",
-    blockCount: Array.isArray(blocks) ? blocks.length : 0,
+    blockCount: content.length,
     partial: missing > 0 || !textBlocks || !!article.truncated,
     preview: typeof article.preview_text === "string" ? article.preview_text.trim() : ""
   };

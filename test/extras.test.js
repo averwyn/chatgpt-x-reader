@@ -88,7 +88,7 @@ test("images reject foreign origins, redirects, spoofed MIME and excessive bytes
 
 test("image selection respects indices, limits requests, and skips video thumbnails",async t=>{
   const photos=Array.from({length:5},(_,i)=>({type:"photo",url:photo+i}));
-  const f=fixture(t,[movie,...photos],{[photo+"1?name=medium"]:jpeg,[photo+"4?name=medium"]:jpeg});
+  const f=fixture(t,[movie,...photos],{[photo+"1?name=medium"]:jpeg,[photo+"4?name=large"]:jpeg});
   const first=await f.read({include_images:true});
   assert.equal(first.body.images.status,"partial");
   assert.equal(first.body.images.total,5);
@@ -98,7 +98,7 @@ test("image selection respects indices, limits requests, and skips video thumbna
   const last=await f.read({include_images:true,image_index:5});
   assert.equal(last.body.images.items[0].index,5);
   assert.equal(last.body.images.status,"available");
-  assert.equal(f.calls.at(-1).url,photo+"4?name=medium");
+  assert.equal(f.calls.at(-1).url,photo+"4?name=large");
 });
 
 test("read a selected HLS WebVTT track, combine cues, strip tags and retain exact times",async t=>{
@@ -113,7 +113,7 @@ test("read a selected HLS WebVTT track, combine cues, strip tags and retain exac
   assert.equal(s.language,"en");
   assert.equal(s.auto_generated,true);
   assert.equal(s.cues.length,3);
-  assert.deepEqual(s.cues[0],{start_ms:1200,end_ms:3400,text:"First & second\nline"});
+  assert.deepEqual(s.cues[0],{start_ms:1200,end_ms:3400,text:"First & second\nline",speaker:"Joe"});
   assert.equal(s.cues.at(-1).end_ms,7100);
   assert.ok(f.calls.every(c=>!c.url.includes("movie.mp4") && !c.url.includes("main.m3u8")));
 });
@@ -245,4 +245,179 @@ test("a broken media source and partial VTT cues cannot hide the main post",asyn
   assert.equal(body.subtitles.cues.length,2);
   assert.equal(body.status,"complete");
   assert.ok(f.calls.every(c=>!c.url.includes("bad.invalid")));
+});
+
+test("separate self-continuations listed as replies but keep the author's response to a reader",async t=>{
+  const f=fixture(t,[],{[commentsUrl+"likes"]:{status:{...post,replies:5},thread:[post],
+    replies:[reply("43","42","one"),reply("44","43","one"),reply("45","44"),reply("46","45","one"),reply("47","42")]}});
+  const {comments:c}=(await f.read({include_comments:true})).body;
+  assert.equal(c.reported_replies,5);
+  assert.equal(c.excluded_self_posts,2);
+  assert.deepEqual(c.items.map(p=>p.id),["45","46","47"]);
+  assert.equal(c.items[0].parent.id,"44");
+  assert.equal(c.items[0].parent.text,"Reply 44");
+  assert.equal(c.items[1].author_reply,true);
+  assert.equal(c.items[1].parent,undefined);
+  assert.equal(c.items[2].depth,1);
+});
+
+test("preserve photo and quote clues on textless replies without downloading their attachments",async t=>{
+  const f=fixture(t,[],{[commentsUrl+"likes"]:{status:post,replies:[
+    {...reply("43","42"),text:"https://t.co/photo",media:{all:[picture,movie]}},
+    {...reply("44","42"),text:"",quote:{...reply("66","22"),quote:post}}
+  ]}});
+  const {comments:c}=(await f.read({include_comments:true})).body;
+  assert.equal(c.items[0].status,"media_only");
+  assert.equal(c.items[0].media_details[0].alt,"Map");
+  assert.equal(c.items[0].media_details[1].type,"video");
+  assert.equal(c.items[0].url,"https://x.com/i/status/43");
+  assert.equal(c.items[1].status,"quote_only");
+  assert.equal(c.items[1].quote.id,"66");
+  assert.equal(c.items[1].quote.quote,undefined);
+  assert.equal(f.calls.length,2);
+});
+
+test("comment pagination tolerates insertions before the last returned reply and identifies stale pages",async t=>{
+  let replies=[reply("44","42"),reply("45","44"),reply("46","42")];
+  const f=fixture(t,[],{[commentsUrl+"likes"]:()=>Response.json({status:post,replies})});
+  const args={include_comments:true,comments_limit:1};
+  const page=(await f.read(args)).body.comments;
+  replies.unshift(reply("43","42"));
+  const second=(await f.read({...args,comments_cursor:page.next_cursor})).body.comments;
+  assert.equal(second.items[0].id,"45");
+  assert.equal(second.items[0].parent.id,"44");
+  replies=replies.filter(p=>p.id!=="45");
+  const expired=(await f.read({...args,comments_cursor:second.next_cursor})).body.comments;
+  assert.equal(expired.status,"stale_cursor");
+  assert.deepEqual(expired.items,[]);
+});
+
+test("photo links select only the requested image at high resolution, explicit indices take precedence",async t=>{
+  const second=photo+"2";
+  const f=fixture(t,[picture,{...picture,url:second}],{[photo+"?name=large"]:jpeg,[second+"?name=large"]:jpeg});
+  const args={include_images:true,url:url+"/photo/2?s=20"};
+  const r=await f.read(args);
+  assert.equal(r.body.images.total,2);
+  assert.equal(r.body.images.items.length,1);
+  assert.equal(r.body.images.items[0].index,2);
+  assert.equal(r.body.images.items[0].size,"large");
+  assert.equal(f.calls.at(-1).url,second+"?name=large");
+  assert.equal(r.content.length,2);
+  assert.equal((await f.read({...args,image_index:1})).body.images.items[0].index,1);
+  const missing=await f.read({...args,url:url+"/photo/4"});
+  assert.equal(missing.body.images.status,"out_of_range");
+  assert.equal(missing.content.length,1);
+});
+
+test("use the linked media slot on mixed posts for photos and video subtitles",async t=>{
+  const f=fixture(t,[picture,movie,{...picture,url:photo+"3"}],{
+    [photo+"3?name=large"]:jpeg,[master]:playlist.replace("en.m3u8","en.vtt"),[video+"en.vtt"]:vtt
+  });
+  const r=await f.read({include_images:true,url:url+"/photo/3"});
+  assert.equal(r.body.images.items[0].index,2);
+  assert.equal(r.content.length,2);
+  const s=await f.read({include_subtitles:true,url:url+"/video/2"});
+  assert.equal(s.body.subtitles.video_index,1);
+  assert.equal(s.body.subtitles.status,"available");
+});
+
+test("oversized high resolution image falls back to medium, redirects stay blocked",async t=>{
+  const f=fixture(t,[picture,{...picture,url:photo+"2"}],{
+    [photo+"?name=large"]:()=>new Response(jpg,{headers:{"Content-Length":"3000000"}}),
+    [photo+"?name=medium"]:jpeg,
+    [photo+"2?name=large"]:()=>Response.redirect("https://bad.invalid/media/x.jpg")
+  });
+  const args={include_images:true,image_index:1};
+  const r=await f.read(args);
+  assert.equal(r.body.images.items[0].size,"medium");
+  assert.equal(f.calls.length,3);
+  const bad=await f.read({...args,image_index:2});
+  assert.equal(bad.body.images.items[0].error,"download_failed");
+  assert.equal(f.calls.length,5);
+});
+
+test("order illustrations by article position even when upstream lists them in reverse",async t=>{
+  const pic=id=>({media_id:id,media_info:{original_img_url:photo+id}});
+  const block=key=>({type:"atomic",text:" ",entityRanges:[{key}]});
+  const entity=id=>({type:"MEDIA",data:{mediaItems:[{mediaId:id}]}});
+  const article={media_entities:[pic("b"),pic("a")],cover_media:pic("c"),content:{
+    blocks:[{text:"Intro"},block("x"),{text:"Section"},block("y")],entityMap:{x:entity("a"),y:entity("b")}
+  }};
+  const f=fixture(t,[],Object.fromEntries(["a","b","c"].map(id=>[photo+id+"?name=medium",jpeg])),{article});
+  const {body}=await f.read({include_images:true});
+  assert.deepEqual(body.images.items.map(i=>[i.url,i.kind,i.article_block]),[
+    [photo+"a","article",2],[photo+"b","article",4],[photo+"c","cover",undefined]
+  ]);
+  assert.equal(body.illustrations,undefined);
+});
+
+test("continue a segmented track after eight VTT files, skipping the repeated boundary cue",async t=>{
+  const names=Array.from({length:11},(_,i)=>i+".vtt");
+  const cue=i=>"00:"+String(i).padStart(2,"0")+".000 --> 00:"+String(i).padStart(2,"0")+".900\nCue "+i;
+  const files=Object.fromEntries(names.map((name,i)=>[video+name,"WEBVTT\n\n"+(i?cue(i-1)+"\n\n":"")+cue(i)]));
+  const f=fixture(t,[movie],{[master]:playlist,[video+"en.m3u8"]:"#EXTM3U\n"+names.join("\n")+"\n#EXT-X-ENDLIST",...files});
+  const args={include_subtitles:true};
+  const first=(await f.read(args)).body.subtitles;
+  assert.equal(first.status,"partial");
+  assert.equal(first.next_segment,9);
+  assert.equal(first.total_segments,11);
+  assert.equal(first.next_offset,undefined);
+  assert.equal(f.calls.filter(c=>c.url.endsWith(".vtt")).length,8);
+  const rest=(await f.read({...args,subtitle_segment:first.next_segment})).body.subtitles;
+  assert.equal(rest.status,"available");
+  assert.equal(rest.next_segment,undefined);
+  assert.deepEqual([...first.cues,...rest.cues].map(c=>c.text),names.map((_,i)=>"Cue "+i));
+  const invalid=await f.read({...args,subtitle_segment:12});
+  assert.equal(invalid.body.subtitles.status,"out_of_range");
+  assert.equal((await f.read({subtitle_segment:0})).code,-32602);
+});
+
+test("finish the current caption page before advancing segments and report missing segments",async t=>{
+  const names=Array.from({length:9},(_,i)=>i+".vtt");
+  const files=Object.fromEntries(names.map((name,i)=>[video+name,"WEBVTT\n\n00:0"+i+".100 --> 00:0"+i+".800\n"+i+"a".repeat(5000)]));
+  delete files[video+"2.vtt"];
+  const f=fixture(t,[movie],{[master]:playlist,[video+"en.m3u8"]:"#EXTM3U\n"+names.join("\n")+"\n#EXT-X-ENDLIST",...files});
+  const first=(await f.read({include_subtitles:true})).body.subtitles;
+  assert.deepEqual(first.failed_segments,[3]);
+  assert.ok(first.next_offset>0);
+  assert.equal(first.next_segment,undefined);
+  const second=(await f.read({include_subtitles:true,subtitle_offset:first.next_offset})).body.subtitles;
+  assert.equal(second.next_segment,9);
+  assert.equal(second.next_offset,undefined);
+  const third=(await f.read({include_subtitles:true,subtitle_segment:9})).body.subtitles;
+  assert.deepEqual([...first.cues,...second.cues,...third.cues].map(c=>c.text[0]),["0","1","3","4","5","6","7","8"]);
+});
+
+test("prefer a non-automatic track in the selected language and preserve the speaker tag separately",async t=>{
+  const tracks=playlist+'\n#EXT-X-MEDIA:TYPE=SUBTITLES,LANGUAGE="en",NAME="English",URI="human.vtt"';
+  const f=fixture(t,[movie],{[master]:tracks,[video+"human.vtt"]:vtt});
+  const s=(await f.read({include_subtitles:true,subtitle_language:"en"})).body.subtitles;
+  assert.equal(s.status,"available");
+  assert.equal(s.auto_generated,false);
+  assert.equal(s.cues[0].speaker,"Joe");
+  assert.equal(s.cues[0].text,"First & second\nline");
+  assert.ok(!f.calls.some(c=>c.url.endsWith("/en.m3u8")));
+});
+
+test("a mismatched mixed-gallery slot cannot silently load another video's subtitles",async t=>{
+  const f=fixture(t,[picture,movie],{[master]:playlist.replace("en.m3u8","en.vtt"),[video+"en.vtt"]:vtt});
+  const args={url:url+"/video/1",include_subtitles:true};
+  const s=(await f.read(args)).body.subtitles;
+  assert.equal(s.status,"no_video");
+  assert.equal(f.calls.length,1);
+  const selected=(await f.read({...args,video_index:1})).body.subtitles;
+  assert.equal(selected.status,"available");
+});
+
+test("a page of author continuations can still lead to reader comments on the next page",async t=>{
+  const f=fixture(t,[],{
+    [commentsUrl+"likes"]:{status:post,replies:[reply("43","42","one")],cursor:{bottom:"another"}},
+    [commentsUrl+"likes&cursor=another"]:{status:post,replies:[reply("44","42")]}
+  });
+  const first=(await f.read({include_comments:true})).body.comments;
+  assert.equal(first.status,"filtered");
+  assert.equal(first.items.length,0);
+  const next=(await f.read({include_comments:true,comments_cursor:first.next_cursor})).body.comments;
+  assert.equal(next.items[0].id,"44");
+  assert.equal(next.next_cursor,undefined);
 });

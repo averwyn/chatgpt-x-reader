@@ -15,23 +15,23 @@ export function hasBody(value) {
     !!value.replace(/https?:\/\/\S+|(?:^|\s)t\.co\/\S+|[\u200b-\u200f\ufeff\s]/gi,"").trim();
 }
 
-function sameAuthor(a, b) {
+export function sameAuthor(a, b) {
   if (a.author?.id && b.author?.id) return a.author.id === b.author.id;
   const name = handle(a);
   return typeof name === "string" && name !== "" && name.toLowerCase() === handle(b)?.toLowerCase();
 }
 
 // Do not recursively expand quoted posts or embed another full article.
-export function excerpt(post) {
+export function excerpt(post, limit = 3000) {
   const id = post?.id;
   if (!validId(id)) return null;
   const author = handle(post);
   const raw = post.article?.preview_text || post.text;
   const text = typeof raw === "string" ? raw.trim() : "";
-  const abbreviated = text.length > 3000 || !!post.article || post.truncated;
+  const abbreviated = text.length > limit || !!post.article || post.truncated;
   const result = {id, url:link(id), author};
   if (hasBody(text)) {
-    result.text = text.slice(0,3000).replace(/[\uD800-\uDBFF]$/,"");
+    result.text = text.slice(0,limit).replace(/[\uD800-\uDBFF]$/,"");
     if (abbreviated) result.truncated = true;
   } else {
     result.unavailable = true;

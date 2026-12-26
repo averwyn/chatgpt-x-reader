@@ -12,9 +12,11 @@ const coverage = {
 
 // Store only a playlist URL per video, never download audio or video variants.
 export function videoPlaylists(media) {
-  return media.filter(m=>m?.type==="video").map(m=>{
+  return media.flatMap((m,i)=>{
+    if (m?.type!=="video") return [];
     const urls = Array.isArray(m.formats) ? m.formats.map(f=>f?.url) : [];
-    return [...urls,m.url].map(url=>assetUrl(url,origin)).find(u=>u?.pathname.endsWith(".m3u8"));
+    const url = [...urls,m.url].map(value=>assetUrl(value,origin)).find(u=>u?.pathname.endsWith(".m3u8"));
+    return [{slot:i+1,url}];
   });
 }
 
@@ -60,47 +62,67 @@ function parseVtt(text) {
     const i = lines[0].includes("-->") ? 0 : 1;
     const m = /^(\S+)\s+-->\s+(\S+)/.exec(lines[i]);
     const start_ms = m && timestamp(m[1]), end_ms = m && timestamp(m[2]);
-    const value = lines.slice(i+1).join("\n").replace(/<[^<>\n]*>/g,"")
+    const raw = lines.slice(i+1).join("\n");
+    const value = raw.replace(/<[^<>\n]*>/g,"")
       .replace(/&(amp|lt|gt|nbsp|quot|apos);/g,(_,name)=>entities[name]).trim();
     if (!m || start_ms===undefined || !(end_ms>start_ms) || !value) { partial = true; continue; }
-    cues.push({start_ms,end_ms,text:value});
+    const voices = [...raw.matchAll(/<v(?:\.[^\s>]+)*[ \t]+([^<>\n]{1,100})>/g)];
+    const speaker = voices.length===1 && voices[0].index===0 ? voices[0][1].trim() : undefined;
+    cues.push({start_ms,end_ms,text:value,speaker});
   }
   return {cues,partial};
 }
 
-async function readTrack(url,signal) {
+async function readTrack(url,signal,segment) {
   const text = await load(url,signal);
-  if (text.startsWith("WEBVTT")) return parseVtt(text);
+  if (text.startsWith("WEBVTT")) return segment===1 ? parseVtt(text) : {outOfRange:true};
   if (text.includes("#EXT-X-KEY:")) throw Error("Encrypted track");
   const files = text.split("\n").map(s=>s.trim()).filter(line=>line && !line.startsWith("#"));
-  const cues = [];
-  let partial = files.length>8 || !text.includes("#EXT-X-ENDLIST");
-  // A segment may repeat a cue straddling its boundary. Keep distinct
-  // occurrences of the same words when their timestamps differ.
+  if (!files.length) throw Error("Empty track");
+  if (segment>files.length) return {outOfRange:true};
+  const cues = [], failed = [];
+  // Include one previous file for overlap detection on resumed reads.
+  // All segment numbers exposed to the client are one-based.
+  const from = Math.max(0,segment-2);
+  const end = Math.min(files.length,from+8);
+  let partial = end<files.length || !text.includes("#EXT-X-ENDLIST");
   const seen = new Set();
-  for (const file of files.slice(0,8)) {
+  async function fetchPart(file) {
     try {
       const src = assetUrl(file,origin,url);
-      if (!src?.pathname.endsWith(".vtt")) throw Error("Not WebVTT");
-      const part = parseVtt(await load(src,signal));
+      if (!src?.pathname.endsWith(".vtt")) return null;
+      return parseVtt(await load(src,signal));
+    } catch { return null; }
+  }
+  // Bounded parallelism avoids serial request delays without losing order.
+  for (let i=from; i<end; i+=2) {
+    const batch = files.slice(i,Math.min(i+2,end));
+    const parts = await Promise.all(batch.map(fetchPart));
+    for (const [j,part] of parts.entries()) {
+      const number = i+j+1;
+      if (!part) { failed.push(number); continue; }
       partial ||= part.partial;
       for (const cue of part.cues) {
         const key = JSON.stringify(cue);
-        if (!seen.has(key)) cues.push(cue);
+        if (number>=segment && !seen.has(key)) cues.push(cue);
         seen.add(key);
       }
-    } catch { partial = true; }
-    if (signal.aborted) {partial = true; break;}
+    }
+    if (signal.aborted) {
+      for (let k=i+batch.length; k<end; k++) failed.push(k+1);
+      break;
+    }
   }
-  return {cues,partial};
+  return {cues,partial:partial || failed.length>0,failed,total:files.length,
+    nextSegment:end<files.length ? end+1 : undefined};
 }
 
-export async function readSubtitles(playlists,options,signal) {
-  const video_index = options.video_index ?? 1;
-  const info = {video_index,total_videos:playlists.length};
+export async function readSubtitles(playlists,options,signal,slot) {
+  const index = options.video_index ? options.video_index-1 : slot ? playlists.findIndex(p=>p.slot===slot) : 0;
+  const info = {video_index:index>=0 ? index+1 : undefined,total_videos:playlists.length};
   const result = (status,cues=[])=>({...info,status,cues,coverage:coverage[status]});
-  if (video_index > playlists.length) return result("no_video");
-  const master = playlists[video_index-1];
+  if (!playlists[index]) return result("no_video");
+  const master = playlists[index].url;
   try {
     const text = await load(master,signal);
     if (!text.startsWith("#EXTM3U")) throw Error("Missing playlist");
@@ -108,13 +130,22 @@ export async function readSubtitles(playlists,options,signal) {
     if (!choices.length) return result("no_track");
     info.languages = [...new Set(choices.map(c=>c.language))];
     const lang = options.subtitle_language?.toLowerCase();
-    const track = lang ? choices.find(c=>c.language.toLowerCase()===lang) ??
-      choices.find(c=>c.language.toLowerCase().startsWith(lang+"-")) :
-      choices.find(c=>c.default) ?? choices[0];
+    const wanted = lang ?? (choices.find(c=>c.default) ?? choices[0]).language.toLowerCase();
+    const exact = choices.filter(c=>c.language.toLowerCase()===wanted);
+    const matches = exact.length ? exact : choices.filter(c=>c.language.toLowerCase().startsWith(wanted+"-"));
+    const track = matches.find(c=>!c.auto_generated) ?? matches.find(c=>c.default) ?? matches[0];
     if (!track) return result("no_match");
     info.language = track.language;
     info.auto_generated = track.auto_generated;
-    const data = await readTrack(assetUrl(track.uri,origin,master),signal);
+    const segment = options.subtitle_segment ?? 1;
+    const data = await readTrack(assetUrl(track.uri,origin,master),signal,segment);
+    if (data.outOfRange) return result("out_of_range");
+    if (data.total>1) {
+      info.segment = segment;
+      info.total_segments = data.total;
+    }
+    if (data.failed?.length) info.failed_segments = data.failed;
+    if (data.nextSegment) info.next_segment = data.nextSegment;
     if (!data.cues.length) return result("unavailable");
     const offset = options.subtitle_offset ?? 0;
     if (offset >= data.cues.length) return result("out_of_range");
@@ -130,7 +161,10 @@ export async function readSubtitles(playlists,options,signal) {
       remaining -= length;
       cues.push(cue);
     }
-    if (offset+cues.length < data.cues.length) info.next_offset = offset+cues.length;
+    if (offset+cues.length < data.cues.length) {
+      info.next_offset = offset+cues.length;
+      delete info.next_segment;
+    }
     return result(data.partial ? "partial" : "available",cues);
   } catch { return result("unavailable"); }
 }

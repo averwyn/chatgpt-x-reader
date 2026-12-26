@@ -33,6 +33,7 @@ const reader = (await call("tools/list")).tools.find(t => t.name==="read_x_post"
 for (const option of ["include_thread","include_images","include_subtitles","include_comments"]) {
   assert.equal(reader?.inputSchema.properties[option]?.type,"boolean");
 }
+assert.equal(reader.inputSchema.properties.subtitle_segment?.minimum,1);
 const cases = [
   ["thedankoe","2010751592346030461",30000],
   ["mattshumer_","2021256989876109403",25000],
@@ -118,6 +119,10 @@ for (const [id,count] of [["2122980933049389144",1],["2010751592346030461",3]]) 
   assert.equal(images.status,"available");
   assert.equal(blocks.length,count);
   assert.equal(images.items.length,count);
+  if (count===3) {
+    assert.deepEqual(images.items.map(item=>item.kind),["article","article","cover"]);
+    assert.ok(images.items[0].article_block<images.items[1].article_block);
+  }
   for (const [index,block] of blocks.entries()) {
     assert.equal(images.items[index].content_index,index+1);
     assert.equal(block.type,"image");
@@ -127,6 +132,20 @@ for (const [id,count] of [["2122980933049389144",1],["2010751592346030461",3]]) 
     assert.equal(jpg.readUInt16BE(0),0xffd8);
     assert.equal(jpg.readUInt16BE(jpg.length-2),0xffd9);
   }
+}
+
+{
+  const id="1598036699795591168";
+  const {images,blocks,media_details} = await extra(id,{
+    url:"https://x.com/i/status/"+id+"/photo/2",include_images:true
+  });
+  assert.equal(images.status,"available");
+  assert.equal(images.items[0].index,2);
+  assert.equal(images.items[0].url,media_details[1].url);
+  assert.equal(images.items[0].size,"large");
+  assert.equal(blocks.length,1);
+  assert.equal(blocks[0].type,"image");
+  console.log({id,selected:images.items[0].index,size:images.items[0].size});
 }
 
 for (const [id,lang,count,start,end] of [
@@ -141,6 +160,15 @@ for (const [id,lang,count,start,end] of [
   assert.equal(s.cues[0]?.start_ms,start);
   assert.equal(s.cues.at(-1)?.end_ms,end);
   assert.ok(s.cues.every(c=>c.text && c.end_ms>c.start_ms));
+}
+
+{
+  const id="1586032274130104325";
+  const {thread,comments} = await extra(id,{include_thread:true,include_comments:true});
+  assert.equal(thread.after.length,3);
+  assert.ok(comments.excluded_self_posts>=3);
+  assert.ok(!comments.items.some(p=>thread.after.some(t=>t.id===p.id)));
+  console.log({id,continuations:thread.after.length,excluded:comments.excluded_self_posts});
 }
 
 for (const [id,comments_sort] of [["1228393702244134912","likes"],["1598014522098208769","recency"]]) {

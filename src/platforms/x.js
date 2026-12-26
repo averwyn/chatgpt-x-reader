@@ -1,6 +1,6 @@
 import { renderArticle, webUrl } from "./x-article.js";
 import { hasBody, noThread, references, threadContext } from "./x-context.js";
-import { readImages } from "./x-assets.js";
+import { mediaItems, mediaDetails, readImages } from "./x-assets.js";
 import { readSubtitles, videoPlaylists } from "./x-subtitles.js";
 import { readComments, validCursor } from "./x-comments.js";
 
@@ -20,8 +20,9 @@ function parse(value) {
   try { url = new URL(value); } catch { return null; }
   if (!/^(?:www\.|mobile\.)?(?:x|twitter)\.com$/i.test(url.hostname)
     || !/^https?:$/.test(url.protocol) || url.username || url.password || url.port) return null;
-  const match = /^\/(\w+|i\/web)\/status\/(\d{1,20})(?:\/(?:photo|video)\/\d+)?\/?$/i.exec(url.pathname);
-  return match && {id:match[2], path:"/" + match[1] + "/status/" + match[2]};
+  const match = /^\/(\w+|i\/web)\/status\/(\d{1,20})(?:\/(photo|video)\/([1-9]\d{0,3}))?\/?$/i.exec(url.pathname);
+  return match && {id:match[2], path:"/" + match[1] + "/status/" + match[2],
+    mediaType:match[3]?.toLowerCase(),mediaSlot:Number(match[4])};
 }
 
 function parseInput(value, args) {
@@ -54,22 +55,17 @@ function structured(data, target, withThread) {
   const raw = string(post.text);
   const body = hasBody(article?.markdown) ? article.markdown : undefined;
   const text = hasBody(raw) || body ? raw : article?.preview || raw;
-  const items = Array.isArray(post.media?.all) ? post.media.all :
-    Array.isArray(post.media_extended) ? post.media_extended : [];
+  const items = mediaItems(post);
   const urls = [...items.map(item=>item?.url), ...(Array.isArray(post.mediaURLs) ? post.mediaURLs : [])];
   const media = [...new Set([...urls,...(article?.media ?? [])].map(webUrl).filter(Boolean))];
-  const details = items.flatMap(item => {
-    const url = webUrl(item?.url);
-    if (!url) return [];
-    const alt = string(item.altText ?? item.alt_text ?? item.alt);
-    return [{url,type:item.type,alt:alt || undefined,thumbnail:webUrl(item.thumbnail_url)}];
-  });
+  const details = mediaDetails(items);
   const truncated = post.truncated || article?.partial || (article && !body)
     || (!body && /(?:…|\.\.\.)\s*(?:https?:\/\/t\.co\/\S+)?$/i.test(text));
   return {
     author:post.author?.screen_name ?? post.user_screen_name,
     published_at:post.created_at ?? post.date,
     text, media,
+    ...(target.options.include_images && article && {illustrations:article.illustrations}),
     ...(target.options.include_subtitles && {videoPlaylists:videoPlaylists(items)}),
     ...(details.length && {media_details:details}),
     ...references(post),
@@ -173,14 +169,21 @@ async function readPost(target) {
     if (best?.status === "complete") break;
   }
   const status = best?.status ?? "unavailable";
-  const {videoPlaylists:playlists,...post} = best ?? {};
+  const {videoPlaylists:playlists,illustrations,...post} = best ?? {};
   const {options} = target;
   const extras = {};
   if (options.include_images || options.include_subtitles) {
     const signal = AbortSignal.timeout(7500);
+    const media = best?.media.length || best?.cover ? best : assets ?? post;
+    const slot = target.mediaSlot;
+    // A URL suffix selects a position in the mixed gallery, while explicit
+    // input indices count photos or videos separately.
+    const photoSlot = target.mediaType==="photo" ? slot : undefined;
+    const videoSlot = target.mediaType==="video" ? slot : undefined;
     const [images,subtitles] = await Promise.all([
-      options.include_images && readImages(post.media?.length || post.cover ? post : assets ?? post,options.image_index,signal),
-      options.include_subtitles && readSubtitles(playlists?.length ? playlists : assets?.videoPlaylists ?? [],options,signal)
+      options.include_images && readImages(media,options.image_index,signal,photoSlot),
+      options.include_subtitles && readSubtitles(playlists?.length ? playlists : assets?.videoPlaylists ?? [],
+        options,signal,videoSlot)
     ]);
     if (images) Object.assign(extras,images);
     if (subtitles) extras.subtitles = subtitles;
@@ -206,11 +209,12 @@ async function read(target) {
 const options = {
   include_thread:{type:"boolean",default:false,description:"Request connected posts by the same author. Read thread.before, the main post, then thread.after. Check thread.status separately."},
   include_images:{type:"boolean",default:false,description:"Attach up to four photos, article illustrations or the cover for visual reading. Match images.items via content_index."},
-  image_index:{type:"integer",minimum:1,maximum:1000,description:"With include_images, fetch only this 1-based image."},
+  image_index:{type:"integer",minimum:1,maximum:1000,description:"With include_images, read one higher-resolution photo or illustration, counting from 1. Overrides /photo/N."},
   include_subtitles:{type:"boolean",default:false,description:"Extract public timed subtitles from one video. No audio transcription. Check subtitles.status and auto_generated."},
-  video_index:{type:"integer",minimum:1,maximum:4,description:"With include_subtitles, select a video by number, starting at 1."},
+  video_index:{type:"integer",minimum:1,maximum:4,description:"With include_subtitles, select a video by number, starting at 1. Overrides /video/N."},
   subtitle_language:{type:"string",description:"Optional subtitle language tag such as en or zh-CN. Omit to use the default track."},
-  subtitle_offset:{type:"integer",minimum:0,maximum:200000,description:"Continue long subtitles using subtitles.next_offset with the same video and language."},
+  subtitle_offset:{type:"integer",minimum:0,maximum:200000,description:"Continue using subtitles.next_offset with the same video, language and subtitle_segment."},
+  subtitle_segment:{type:"integer",minimum:1,maximum:30000,description:"When subtitles.next_segment is returned, continue there and omit subtitle_offset."},
   include_comments:{type:"boolean",default:false,description:"Read one page of public replies, a sample only. Keep comments distinct from the post and the author's thread."},
   comments_limit:{type:"integer",minimum:1,maximum:20,default:10,description:"Maximum replies to return."},
   comments_sort:{type:"string",enum:["likes","recency"],default:"likes",description:"Request popular or recent replies."},
