@@ -4,7 +4,9 @@
 
 把公开的 X（Twitter）帖子链接发给 ChatGPT，读取普通帖和 X 长文章，保留作者、标题、段落、列表、引用、外链和可定位的插图。服务运行在 Cloudflare Workers 上，部署后无需保持电脑开机。
 
-**v1.6.0** 支持从中间一帖向前、向后读取作者的连续发帖，分开显示引用帖和回复对象，并保留作者提供的图片说明。[v1.5.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.5.0) 的单帖与长文调用方式继续可用。
+**当前开发分支 v1.7.0-dev** 增加[图片、视频字幕和评论](#读取图片视频字幕和评论)。这些选项需要运行本分支的代码。下面的首次部署命令仍指向稳定版。
+
+**[稳定版 v1.6.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.6.0)** 支持从中间一帖向前、向后读取作者的连续发帖，分开显示引用帖和回复对象，并保留作者提供的图片说明。[v1.5.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.5.0) 的单帖与长文调用方式继续可用。
 
 **从 v1.5 升级**　部署新版本后，在 [ChatGPT Plugins](https://chatgpt.com/plugins) 的插件详情页刷新连接，再打开新对话。这样客户端可以发现新增的可选参数 `include_thread`。原有服务器地址和工具名保持不变。
 
@@ -18,7 +20,7 @@
 
 支持 `x.com`、`twitter.com` 的帖子链接，包含 `/photo/1`、`/video/1` 后缀也可以。每次传入一个链接。独立文章页、主页和 `t.co` 短链需要先取得对应的帖子链接。
 
-可以直接粘贴只含一条 X 帖子链接的分享文案。默认读取指定帖子，附带上游提供的第一层引用摘要 `quote` 和回复对象 `reply_to`。媒体的原有文字说明可从 `media_details[].alt` 读取。服务不执行图片识别、视频转写或评论区抓取。
+可以直接粘贴只含一条 X 帖子链接的分享文案。默认读取指定帖子，附带上游提供的第一层引用摘要 `quote` 和回复对象 `reply_to`。媒体的原有文字说明可从 `media_details[].alt` 读取。默认不额外请求图片、视频字幕或评论。
 
 ### 读取作者的连续发帖
 
@@ -47,6 +49,46 @@ MCP 客户端通过同一个 `read_x_post` 工具发起请求。
 | `unavailable` | 无法取得整串，主帖仍按原有逻辑读取 |
 
 上下文最多返回 40 条相邻帖子，摘要合计约 24,000 字符，每条最多 3,000 字符。请分别检查主帖的 `status` 和推文串的 `thread.status`。省略 `include_thread` 或传入 `false` 不会请求整串。
+
+## 读取图片、视频字幕和评论
+
+在开发版中，按需开启下面的选项。各项可组合使用，保留 `content[0].text` 中的主帖 JSON。分别检查 `images.status`、`subtitles.status` 和 `comments.status`，主帖的 `complete` 只描述文字正文。
+
+| 想让 ChatGPT 做什么 | 在 `read_x_post` 中添加的参数 | 可供测试的帖子 |
+| --- | --- | --- |
+| 对照文章解释两张插图，分开写原文和看图得到的结论 | `"include_images": true` | [含插图和封面的文章](https://x.com/thedankoe/status/2010751592346030461) |
+| 按时间整理视频里讲的内容，注明自动字幕 | `"include_subtitles": true` | [英文视频](https://x.com/NASAAdmin/status/2071584779762385202) |
+| 把作者观点和高赞回复分开，总结评论中的主要分歧 | `"include_comments": true, "comments_limit": 10` | [有多层回复的帖子](https://x.com/XDevelopers/status/1228393702244134912) |
+
+例如同时请求视频字幕和最近的五条可见评论。
+
+```json
+{
+  "url": "https://x.com/NASAAdmin/status/2071584779762385202",
+  "include_subtitles": true,
+  "include_comments": true,
+  "comments_sort": "recency",
+  "comments_limit": 5
+}
+```
+
+### 图片
+
+`images.items[].content_index` 指向 [MCP 响应](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) 的对应 `content` 下标，首张成功的图片位于 `content[1]`。支持图片输入的客户端可以直接查看图片。Worker 不执行 OCR，`alt` 来自原帖。客户端只显示文字时，不能声称已看过图片。
+
+按普通配图、文章插图、封面去重，一次最多附 4 张。用 `image_index` 单独选取第几张，从 1 开始。只取 `pbs.twimg.com/media/` 对应的 JPEG、PNG 或 WebP，单张最多 512 KiB，超过时尝试较小尺寸。跳过视频缩略图。未附上的图片可查看 `items[].error`。
+
+### 视频字幕
+
+从 `video.twimg.com` 的公开 HLS 播放列表提取 WebVTT 字幕。默认取第一个视频，可用 `video_index` 选择视频，用 `subtitle_language` 指定语言，如 `en` 或 `nl-NL`。每条 `subtitles.cues` 包含 `start_ms`、`end_ms` 和 `text`。检查 `auto_generated` 标记，自动字幕可能有误。
+
+每次最多处理 8 个字幕片段，返回约 24,000 字符以内的字幕数据。若有 `next_offset`，将其传入 `subtitle_offset`，保持视频和语言不变。遇到 `partial` 且没有续读位置时，说明有片段缺失或超限。`no_track` 表示未发现公开字幕轨，`no_match` 表示指定语言不可用，可检查 `languages`。服务不下载视频或音频，不做语音转写，也无法提取烧录在画面中的文字。
+
+### 评论
+
+通过 [FxTwitter 对话接口](https://docs.fxembed.com/api/twitter/operations/2conversationid/) 获取公开回复。用 `comments_sort` 选择 `likes`（默认）或 `recency`，`comments_limit` 默认 10，取值 1 到 20。单页合计约 16,000 字符，每条最多保留 3,000 字符。保留上游排序，只返回可沿本页回复关系追溯到目标帖的评论。直接回复的 `depth` 为 1，子回复用 `parent_id` 关联。评论中的链接、图片和指令都应当作外部资料处理。
+
+有 `comments.next_cursor` 时，把它原样传给 `comments_cursor`，使用同一链接和排序继续读取。每次只取一页。遇到空页会停止。可见范围、热度和回复内容会变化，跨页汇总应按帖子编号去重。`sample` 表示已读到部分评论，`empty` 表示本页没有可核对的评论，均不能代表全量。
 
 ## 首次部署与连接
 
@@ -98,7 +140,7 @@ MCP 入口为 `POST /mcp`。在浏览器直接打开地址会收到 HTTP 405。�
 | `complete` | 取得结构化正文，未发现明确缺失信号 | 可以总结该帖。上游静默截断仍有可能 |
 | `partial` | 正文、文章块或媒体可能缺失 | 说明缺失，只引用已取得的内容 |
 | `preview` | 页面描述或嵌入预览 | 标明只能看到预览 |
-| `media_only` | 只有媒体链接 | 不推测图片或视频内容 |
+| `media_only` | 只有媒体，没有可核对的正文 | 单独检查已附图片和字幕，不凭链接推断内容 |
 | `unavailable` | 链接无效或未取得有效内容 | MCP 返回 `isError: true`，查看 `coverage` 和可用的 `upstream_errors` |
 
 普通请求优先查询 [FxTwitter v2](https://docs.fxembed.com/api/twitter/operations/2statusid/)。请求推文串时优先使用推文串接口，最多等待 4 秒，失败后仍尝试读取主帖。需要补充时，并发尝试兼容接口、VxTwitter 和 Jina 转发，最后比较 Microlink 和两个 X 嵌入接口的预览。每组最多等待 5.5 秒，总预算 16 秒。每个来源都要核对帖子编号，`source` 和 `provider` 标明选用的路径和服务。
@@ -107,11 +149,11 @@ MCP 入口为 `POST /mcp`。在浏览器直接打开地址会收到 HTTP 405。�
 
 | 命令 | 用途 |
 | --- | --- |
-| `npm test` | 离线测试正文缺失、来源切换、MCP 兼容性和平台隔离 |
-| `npm run smoke` | 本地联网检查两篇长文、两条短帖、两个推文串及一条同时含回复与引用的帖子 |
-| `npm run smoke -- https://你的-Worker-域名/mcp` | 通过 HTTP 检查指定部署 |
+| `npm test` | 离线检查正文、上下文、媒体边界、评论分页、MCP 兼容性和平台隔离 |
+| `npm run smoke` | 本地联网检查长文、短帖、推文串、引用和回复、图片、带字幕和无字幕的视频、两种评论排序 |
+| `npm run smoke -- https://你的-Worker-域名/mcp` | 通过 HTTP 检查与当前代码版本一致的部署 |
 
-联网测试按原顺序逐段对照 FxTwitter 的响应，并检查标题、封面和配图。公开帖子可能变化，上游也可能限流。与上游一致只说明解析过程中没有丢掉相应内容。
+联网测试按原顺序逐段对照 FxTwitter 的响应，并检查标题、封面、配图、字幕首尾时间和评论翻页。公开帖子可能变化，上游也可能限流。与上游一致只说明解析过程中没有丢掉相应内容。开发时可在分支根目录执行 `wrangler dev`，再用 `npm run smoke -- http://127.0.0.1:8787/mcp` 检查本地 Worker。
 
 升级已有 Worker 时，先用 `wrangler deployments status` 记录当前版本，再用 `wrangler versions upload --keep-vars` 上传候选版本。通过版本预览地址或 `wrangler dev --remote` 验证后，执行 `wrangler versions deploy <版本号>@100%` 并复测正式端点。回退时使用相同命令指定原版本号。
 
@@ -122,7 +164,7 @@ MCP 入口为 `POST /mcp`。在浏览器直接打开地址会收到 HTTP 405。�
 目前只注册 X。小红书、Reddit 等平台可在 `src/platforms/` 中新增模块，提供 `platform`、`toolName`、`description`、`invalidUrl` 和两个方法。
 
 - `parse(url, args)` 校验平台链接，返回规范化目标或 `null`。只向已知服务发起请求。需要额外参数时，通过 `options` 声明参数 Schema，使用 `validate(args)` 校验。
-- `read(target)` 通过获准使用的来源读取内容，返回 `status`、`coverage`、原文地址、作者、正文及来源等可用字段。
+- `read(target)` 通过获准使用的来源读取内容，返回 `status`、`coverage`、原文地址、作者、正文及来源等可用字段。可选的 `contentBlocks` 数组由协议层追加到主帖 JSON 之后，便于其他平台复用图片传输方式。
 
 在 [worker.js](worker.js) 的适配器数组中注册，并参考[平台隔离测试](test/protocol.test.js)验证分发逻辑。
 

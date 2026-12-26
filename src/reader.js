@@ -46,8 +46,11 @@ export function createReader(adapters, serverInfo) {
           } catch {
             data = {status:"unavailable", coverage:"读取失败，未取得可验证的正文。"};
           }
-          const text = JSON.stringify({...data, platform:adapter.platform});
-          result = {content:[{type:"text",text}]};
+          // Keep JSON in the first block. Binary content belongs only in its
+          // own MCP block, so it is not duplicated in the model's text.
+          const {contentBlocks = [], ...payload} = data;
+          const text = JSON.stringify({...payload, platform:adapter.platform});
+          result = {content:[{type:"text",text}, ...contentBlocks]};
           if (data.status === "unavailable") result.isError = true;
           break;
         }

@@ -28,9 +28,11 @@ async function call(method,params) {
 
 const initialized = await call("initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"reader-smoke",version:"1.0.0"}});
 console.log("MCP",initialized.serverInfo);
-assert.equal(initialized.serverInfo.version,"1.6.0");
+assert.equal(initialized.serverInfo.version,"1.7.0-dev");
 const reader = (await call("tools/list")).tools.find(t => t.name==="read_x_post");
-assert.equal(reader?.inputSchema.properties.include_thread?.type,"boolean");
+for (const option of ["include_thread","include_images","include_subtitles","include_comments"]) {
+  assert.equal(reader?.inputSchema.properties[option]?.type,"boolean");
+}
 const cases = [
   ["thedankoe","2010751592346030461",30000],
   ["mattshumer_","2021256989876109403",25000],
@@ -101,4 +103,56 @@ for (const [user,id,before,after,first,last] of [
     assert.equal(data.reply_to?.id,"2122925042400895056");
     assert.ok(data.quote.text && data.reply_to.text);
   }
+}
+
+async function extra(id,options) {
+  const result = await call("tools/call",{name:"read_x_post",arguments:{url:"https://x.com/i/status/"+id,...options}});
+  const data = JSON.parse(result.content[0].text);
+  assert.ok(!result.isError && data.status==="complete",id+" failed: "+data.status);
+  return {...data,blocks:result.content.slice(1)};
+}
+
+for (const [id,count] of [["2122980933049389144",1],["2010751592346030461",3]]) {
+  const {images,blocks} = await extra(id,{include_images:true});
+  console.log({id,images:images?.status,attached:blocks.length});
+  assert.equal(images.status,"available");
+  assert.equal(blocks.length,count);
+  assert.equal(images.items.length,count);
+  for (const [index,block] of blocks.entries()) {
+    assert.equal(images.items[index].content_index,index+1);
+    assert.equal(block.type,"image");
+    assert.equal(block.mimeType,"image/jpeg");
+    const jpg = Buffer.from(block.data,"base64");
+    assert.ok(jpg.length>1000 && jpg.length<=512*1024);
+    assert.equal(jpg.readUInt16BE(0),0xffd8);
+    assert.equal(jpg.readUInt16BE(jpg.length-2),0xffd9);
+  }
+}
+
+for (const [id,lang,count,start,end] of [
+  ["2071584779762385202","en",33,0,47700],["1471132956517355528","nl-NL",9,330,55040],
+  ["1758192957386342435",undefined,0]
+]) {
+  const {subtitles:s} = await extra(id,{include_subtitles:true});
+  console.log({id,subtitles:s?.status,language:s?.language,cues:s?.cues.length});
+  assert.equal(s.status,count ? "available" : "no_track");
+  assert.equal(s.language,lang);
+  assert.equal(s.cues.length,count);
+  assert.equal(s.cues[0]?.start_ms,start);
+  assert.equal(s.cues.at(-1)?.end_ms,end);
+  assert.ok(s.cues.every(c=>c.text && c.end_ms>c.start_ms));
+}
+
+for (const [id,comments_sort] of [["1228393702244134912","likes"],["1598014522098208769","recency"]]) {
+  const options = {include_comments:true,comments_sort,comments_limit:10};
+  const {comments:c} = await extra(id,options);
+  console.log({id,comments:c?.status,sort:c?.sort,count:c?.items.length,more:!!c?.next_cursor});
+  assert.equal(c.status,"sample");
+  assert.equal(c.sort,comments_sort);
+  assert.equal(c.items.length,10);
+  assert.equal(new Set(c.items.map(item=>item.id)).size,c.items.length);
+  assert.ok(c.items.every(item=>item.id!==id && (item.depth>1 || item.parent_id===id)));
+  assert.ok(c.next_cursor);
+  const {comments:next} = await extra(id,{...options,comments_cursor:c.next_cursor});
+  assert.ok(next.items.length && next.items.some(item=>!c.items.find(p=>p.id===item.id)));
 }

@@ -1,7 +1,7 @@
 // The thread endpoint may include other people's replies. Reconstruct only
 // the author's unambiguous parent/child chain around the requested post.
-const validId = id => typeof id === "string" && /^\d{1,20}$/.test(id);
-const parentId = post => post.replying_to?.status ?? post.replying_to_status;
+export const validId = id => typeof id === "string" && /^\d{1,20}$/.test(id);
+export const parentId = post => post.replying_to?.status ?? post.replying_to_status;
 function handle(post) {
   const value = post.author?.screen_name ?? post.user_screen_name;
   return typeof value === "string" ? value : undefined;
@@ -22,7 +22,7 @@ function sameAuthor(a, b) {
 }
 
 // Do not recursively expand quoted posts or embed another full article.
-function excerpt(post) {
+export function excerpt(post) {
   const id = post?.id;
   if (!validId(id)) return null;
   const author = handle(post);

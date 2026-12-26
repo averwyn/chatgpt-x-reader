@@ -1,0 +1,113 @@
+// Check both the declared length and the bytes actually read, including
+// chunked or transparently decompressed bodies. Never follow a redirect.
+export async function download(url, signal, maxBytes, headers) {
+  const response = await fetch(url.href,{signal,redirect:"manual",headers});
+  const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  if (!response.ok || !response.body || Number(response.headers.get("content-length")) > maxBytes) {
+    await response.body?.cancel();
+    throw Error(response.ok && response.body ? "size" : "http");
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  while (true) {
+    const {value,done} = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw Error("size");
+    }
+    chunks.push(value);
+  }
+  if (chunks.length === 1) return {mime,bytes:chunks[0]};
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk,offset);
+    offset += chunk.byteLength;
+  }
+  return {mime,bytes};
+}
+
+export function assetUrl(value, origin, base) {
+  if (typeof value !== "string" || !value || value.length > 4096) return;
+  try {
+    const url = new URL(value,base);
+    if (url.protocol === "https:" && url.origin === origin && !url.username && !url.password) {
+      url.hash = "";
+      return url;
+    }
+  } catch { /* Reject malformed URLs before contacting the CDN. */ }
+}
+
+function isImage({bytes,mime}) {
+  const match = (...values) => values.every((value,i)=>bytes[i]===value);
+  if (mime === "image/jpeg") return match(255,216,255) && bytes.at(-2)===255 && bytes.at(-1)===217;
+  if (mime === "image/png") return match(137,80,78,71,13,10,26,10);
+  if (mime === "image/webp") return match(82,73,70,70) && String.fromCharCode(...bytes.slice(8,12))==="WEBP";
+  return false;
+}
+
+function encode(bytes) {
+  if (bytes.toBase64) return bytes.toBase64();
+  let binary = "";
+  for (let i=0; i<bytes.length; i+=8192) binary += String.fromCharCode(...bytes.subarray(i,i+8192));
+  return btoa(binary);
+}
+
+function photos(post) {
+  const details = new Map(post.media_details?.map(item=>[item.url,item]));
+  const images = new Map();
+  for (const url of [...(post.media ?? []),post.cover]) {
+    if (!url) continue;
+    const item = details.get(url);
+    if (item?.type && !["photo","image"].includes(item.type)) continue;
+    const src = assetUrl(url,"https://pbs.twimg.com");
+    const safe = src?.pathname.startsWith("/media/");
+    if (!safe && !item?.type && url !== post.cover && !post.article) continue;
+    if (safe) src.searchParams.set("name","medium");
+    const key = src?.href ?? url;
+    if (!images.has(key)) images.set(key,{url,alt:item?.alt,src:safe ? src : undefined});
+  }
+  return [...images.values()];
+}
+
+export async function readImages(post, index, signal) {
+  const all = photos(post);
+  const start = (index ?? 1)-1;
+  const selected = all.slice(start,start+(index ? 1 : 4));
+  const results = await Promise.all(selected.map(async ({src,url,alt},i)=>{
+    const item = {index:start+i+1,url,alt};
+    if (!src) return {item:{...item,error:"unsupported_source"}};
+    try {
+      let file;
+      try {
+        file = await download(src,signal,512*1024);
+      } catch (err) {
+        if (err.message!=="size" || signal.aborted) throw err;
+        src.searchParams.set("name","small");
+        file = await download(src,signal,512*1024);
+      }
+      if (!isImage(file)) return {item:{...item,error:"invalid_image"}};
+      item.size = src.searchParams.get("name");
+      return {item,block:{type:"image",mimeType:file.mime,data:encode(file.bytes)}};
+    } catch (err) {
+      const error = signal.aborted ? "timeout" : err.message==="size" ? "too_large" : "download_failed";
+      return {item:{...item,error}};
+    }
+  }));
+  const contentBlocks = [];
+  const items = results.map(({item,block})=>{
+    if (block) item.content_index = contentBlocks.push(block);
+    return item;
+  });
+  const status = !items.length ? "no_images" : !contentBlocks.length ? "unavailable" :
+    contentBlocks.length < (index ? 1 : all.length) ? "partial" : "available";
+  const coverage = {
+    no_images:"未找到对应图片。",unavailable:"未能取得所选图片，不能据链接或说明推断图中内容。",
+    partial:"部分图片未附上。可用 image_index 单独读取其他图片。",
+    available:"图片已附在 MCP 响应中。按 content_index 对应图片，alt 仅为原有文字说明。"
+  };
+  return {images:{status,total:all.length,items,coverage:coverage[status]},contentBlocks};
+}
