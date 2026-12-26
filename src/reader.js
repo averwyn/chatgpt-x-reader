@@ -13,7 +13,7 @@ export function createReader(adapters, serverInfo) {
   const versions = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
   return {
-    async fetch(request) {
+    async fetch(request, env = {}) {
       if (new URL(request.url).pathname !== "/mcp") return new Response("Not found", {status:404});
       if (request.method !== "POST") return new Response(null, {status:405, headers:{Allow:"POST"}});
       let msg;
@@ -42,7 +42,7 @@ export function createReader(adapters, serverInfo) {
           let data;
           try {
             const target = adapter.parse(args.url.trim(),args);
-            data = target ? await adapter.read(target) : {status:"unavailable", coverage:adapter.invalidUrl};
+            data = target ? await adapter.read(target,env) : {status:"unavailable", coverage:adapter.invalidUrl};
           } catch {
             data = {status:"unavailable", coverage:"读取失败，未取得可验证的正文。"};
           }

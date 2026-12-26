@@ -30,10 +30,11 @@ const initialized = await call("initialize",{protocolVersion:"2025-06-18",capabi
 console.log("MCP",initialized.serverInfo);
 assert.equal(initialized.serverInfo.version,"1.7.0-dev");
 const reader = (await call("tools/list")).tools.find(t => t.name==="read_x_post");
-for (const option of ["include_thread","include_images","include_subtitles","include_comments"]) {
+for (const option of ["include_thread","include_images","include_subtitles","include_comments","include_ocr","transcribe_if_missing"]) {
   assert.equal(reader?.inputSchema.properties[option]?.type,"boolean");
 }
 assert.equal(reader.inputSchema.properties.subtitle_segment?.minimum,1);
+assert.equal(reader.inputSchema.properties.comments_pages?.maximum,3);
 const cases = [
   ["thedankoe","2010751592346030461",30000],
   ["mattshumer_","2021256989876109403",25000],

@@ -2,11 +2,13 @@ import {excerpt, parentId, sameAuthor, validId} from "./x-context.js";
 import {download, mediaDetails, mediaItems} from "./x-assets.js";
 
 const tokenPattern = /^[a-zA-Z0-9_+/%=-]{1,2048}$/;
-export function validCursor(cursor) {
-  if (typeof cursor !== "string" || cursor.length > 2070) return false;
+export function validCursor(cursor,sort) {
+  if (typeof cursor !== "string" || cursor.length > 4119) return false;
   const [position,token,...rest] = cursor.split(":");
-  return rest.length === 0 && /^(?:\d{1,3}|@\d{1,20})$/.test(position) &&
-    (token === "" || tokenPattern.test(token));
+  if (rest.length || !/^(?:\d{1,3}|@\d{1,20})$/.test(position) || token===undefined) return false;
+  const parts=token.split("~");
+  return parts.length===(sort==="mixed" ? 2 : 1) && parts.some(t=>t!=="!") &&
+    parts.every(t=>t==="" || t==="!" || tokenPattern.test(t));
 }
 
 // Keep media and a quote visible even when the reply has no prose. Fetch
@@ -34,7 +36,7 @@ function connectedReplies(data, id) {
     if (validId(p?.id) && p.id!==id) thread.set(p.id,p);
   }
   const replies = new Map();
-  for (const p of data.replies.slice(0,500)) {
+  for (const p of data.replies) {
     if (!validId(p?.id) || p.id === id || thread.has(p.id) || replies.has(p.id)) continue;
     replies.set(p.id,p);
   }
@@ -60,25 +62,74 @@ function connectedReplies(data, id) {
   return {replies:result,byId,excludedSelf};
 }
 
-export async function readComments(id, options, agent) {
-  const sort = options.comments_sort ?? "likes";
-  const limit = options.comments_limit ?? 10;
-  const [position,cursor] = (options.comments_cursor ?? "0:").split(":");
+async function page(id,sort,cursor,agent,signal) {
   const url = new URL("https://api.fxtwitter.com/2/conversation/"+id);
   url.searchParams.set("ranking_mode",sort);
   if (cursor) url.searchParams.set("cursor",cursor);
+  const {bytes} = await download(url,signal,2*1024*1024,{"User-Agent":agent,Accept:"application/json"});
+  const data = JSON.parse(new TextDecoder().decode(bytes));
+  if ((data.code && data.code!==200) || data.status?.id!==id || !Array.isArray(data.replies)) {
+    throw Error("Invalid conversation");
+  }
+  return data;
+}
+
+// Keep the two upstream rankings independent. A failed or exhausted stream
+// must not erase the other stream's verified replies or restart from page 1.
+async function collect(id,sort,cursor,agent,signal,maxPages) {
+  const result={replies:[],thread:[],next:"!",read:0,failed:false};
+  const tokens=new Set(), ids=new Set();
+  while (cursor!=="!" && result.read<maxPages) {
+    tokens.add(cursor);
+    let data;
+    try { data=await page(id,sort,cursor,agent,signal); }
+    catch { result.failed=true; break; }
+    result.read++;
+    result.status ??= data.status;
+    if (Array.isArray(data.thread)) result.thread.push(...data.thread.slice(0,500));
+    const before=ids.size;
+    for (const p of data.replies.slice(0,500)) {
+      if (validId(p?.id) && !ids.has(p.id)) {
+        ids.add(p.id);
+        result.replies.push(p);
+      }
+    }
+    const next=data.cursor?.bottom;
+    if (ids.size===before || typeof next!=="string" || !tokenPattern.test(next) || tokens.has(next)) {
+      result.next="!";
+      break;
+    }
+    result.next=cursor=next;
+  }
+  return result;
+}
+
+export async function readComments(id, options, agent) {
+  const sort = options.comments_sort ?? "likes";
+  const pages = options.comments_pages ?? 1;
+  const wide = sort==="mixed" || pages>1;
+  const limit = options.comments_limit ?? (wide ? 100 : 10);
+  const modes = sort==="mixed" ? ["likes","recency"] : [sort];
+  const [position,cursor] = (options.comments_cursor ?? (sort==="mixed" ? "0:~" : "0:")).split(":");
+  const tokens = cursor.split("~");
   try {
-    const {bytes} = await download(url,AbortSignal.timeout(6500),2*1024*1024,
-      {"User-Agent":agent,Accept:"application/json"});
-    const data = JSON.parse(new TextDecoder().decode(bytes));
-    if ((data.code && data.code!==200) || data.status?.id!==id || !Array.isArray(data.replies)) {
-      throw Error("Invalid conversation");
+    const signal = AbortSignal.timeout(wide ? 15000 : 6500);
+    const streams = await Promise.all(modes.map((mode,i)=>collect(id,mode,tokens[i],agent,signal,pages)));
+    const pages_read = streams.reduce((count,s)=>count+s.read,0);
+    if (!pages_read) throw Error("Comments unavailable");
+    const partial=streams.some(s=>s.failed);
+    // Interleave results to keep both rankings represented in a short output.
+    // Validate ancestry only after joining pages, so late parents count.
+    const data={status:streams.find(s=>s.status).status,thread:streams.flatMap(s=>s.thread),replies:[]};
+    const count=Math.max(...streams.map(s=>s.replies.length));
+    for (let row=0;row<count;row++) {
+      for (const s of streams) if (s.replies[row]) data.replies.push(s.replies[row]);
     }
     const {replies,byId,excludedSelf} = connectedReplies(data,id);
     const items = [];
     // Resume after the last ID, not a shifting row number. Numeric offsets
     // remain valid for cursors issued by earlier development builds.
-    let index = Number(position), remaining = 16000;
+    let index = Number(position), remaining = wide ? 48000 : 16000;
     if (position.startsWith("@")) {
       index = replies.findIndex(({p})=>p.id===position.slice(1))+1;
       if (!index) return {status:"stale_cursor",sort,items:[],coverage:"评论排序或可见范围已变化，请从第一页重新读取。"};
@@ -98,19 +149,20 @@ export async function readComments(id, options, agent) {
       }
       index++;
     }
-    const next = data.cursor?.bottom;
+    const next = streams.map(s=>s.next);
     const status = items.length ? "sample" : excludedSelf ? "filtered" : "empty";
     const coverage = {
-      sample:"仅列出本页可核对回复关系的评论样本，排序和可见范围可能变化。",
+      sample:"仅列出可核对回复关系的评论样本，排序和可见范围可能变化。",
       filtered:"本页排除了作者续帖，未取得其他可核对评论。如果有 next_cursor，可以继续读取。",
       empty:"本页未取得可核对的评论，不能据此判定评论总数。"
     };
     const next_cursor = index < replies.length && items.length ? "@"+items.at(-1).id+":"+cursor :
-      status!=="empty" && typeof next==="string" && tokenPattern.test(next) && next!==cursor ? "0:"+next : undefined;
+      status!=="empty" && next.some(t=>t!=="!") ? "0:"+next.join("~") : undefined;
     const total = data.status.replies;
-    return {status,sort,items,next_cursor,excluded_self_posts:excludedSelf,
+    return {status,sort,items,next_cursor,pages_read,unique_comments:replies.length,partial,
+      excluded_self_posts:excludedSelf,
       reported_replies:Number.isSafeInteger(total) && total>=0 ? total : undefined,
-      coverage:coverage[status]};
+      coverage:coverage[status]+(partial ? "部分上游页面读取失败，已保留成功取得的内容。" : "")};
   } catch {
     return {status:"unavailable",sort,items:[],coverage:"评论接口不可用，或无法核对目标帖子。"};
   }

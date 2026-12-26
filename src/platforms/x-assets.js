@@ -1,4 +1,5 @@
 import {webUrl} from "./x-article.js";
+import {recognizePictures} from "../recognition.js";
 
 export function mediaItems(post) {
   return Array.isArray(post.media?.all) ? post.media.all :
@@ -111,7 +112,8 @@ async function imageFile(src,single,signal) {
   }
 }
 
-export async function readImages(post, index, signal, slot) {
+export async function readImages(post, index, signal, slot, options, binding) {
+  if (!options.include_images && !binding) return {ocr:await recognizePictures(null)};
   const all = photos(post);
   if (slot && index===undefined) {
     const detail = post.media_details?.[slot-1];
@@ -127,24 +129,30 @@ export async function readImages(post, index, signal, slot) {
       const file = await imageFile(src,!!index,signal);
       if (!isImage(file)) return {item:{...item,error:"invalid_image"}};
       item.size = src.searchParams.get("name");
-      return {item,block:{type:"image",mimeType:file.mime,data:encode(file.bytes)}};
+      return {item,file};
     } catch (err) {
       const error = signal.aborted ? "timeout" : err.message==="size" ? "too_large" : "download_failed";
       return {item:{...item,error}};
     }
   }));
   const contentBlocks = [];
-  const items = results.map(({item,block})=>{
-    if (block) item.content_index = contentBlocks.push(block);
+  const items = results.map(({item,file})=>{
+    if (file && options.include_images) {
+      item.content_index = contentBlocks.push({type:"image",mimeType:file.mime,data:encode(file.bytes)});
+    }
     return item;
   });
-  const status = !all.length ? "no_images" : !items.length ? "out_of_range" : !contentBlocks.length ? "unavailable" :
-    contentBlocks.length < (index ? 1 : all.length) ? "partial" : "available";
+  const count = results.filter(r=>r.file).length;
+  const status = !all.length ? "no_images" : !items.length ? "out_of_range" : !count ? "unavailable" :
+    count < (index ? 1 : all.length) ? "partial" : "available";
   const coverage = {
     out_of_range:"指定位置没有可选图片，请核对编号。",
     no_images:"未找到对应图片。",unavailable:"未能取得所选图片，不能据链接或说明推断图中内容。",
     partial:"部分图片未附上。可用 image_index 单独读取其他图片。",
     available:"图片已附在 MCP 响应中。按 content_index 对应图片，alt 仅为原有文字说明。"
   };
-  return {images:{status,total:all.length,items,coverage:coverage[status]},contentBlocks};
+  const images={status,total:all.length,items,coverage:coverage[status]};
+  const result=options.include_images ? {images,contentBlocks} : {};
+  if (options.include_ocr) result.ocr=await recognizePictures(binding,images,results.map(r=>r.file));
+  return result;
 }

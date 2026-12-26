@@ -421,3 +421,55 @@ test("a page of author continuations can still lead to reader comments on the ne
   assert.equal(next.items[0].id,"44");
   assert.equal(next.next_cursor,undefined);
 });
+
+test("combine popular and recent replies across pages, restore a nested reply and ignore duplicate IDs",async t=>{
+  const f=fixture(t,[],{
+    [commentsUrl+"likes"]:{status:post,replies:[reply("43","42"),reply("44","42")],cursor:{bottom:"more"}},
+    [commentsUrl+"likes&cursor=more"]:{status:post,replies:[reply("45","43"),reply("43","42")]},
+    [commentsUrl+"recency"]:{status:post,replies:[reply("46","42"),reply("43","42")],cursor:{bottom:"later"}},
+    [commentsUrl+"recency&cursor=later"]:{status:post,replies:[reply("47","42"),reply("99","88")]}
+  });
+  const {comments:c}=(await f.read({include_comments:true,comments_pages:2,comments_sort:"mixed",comments_limit:50})).body;
+  assert.equal(c.pages_read,4);
+  assert.equal(c.unique_comments,5);
+  assert.deepEqual(c.items.map(i=>i.id),["43","46","44","45","47"]);
+  assert.equal(c.items.find(i=>i.id==="45").depth,2);
+  assert.equal(c.next_cursor,undefined);
+  assert.equal(f.calls.length,5);
+});
+
+test("mixed comments can advance two independent cursors and stop the exhausted source",async t=>{
+  const f=fixture(t,[],{
+    [commentsUrl+"likes"]:{status:post,replies:[reply("43","42")]},
+    [commentsUrl+"recency"]:{status:post,replies:[reply("44","42")],cursor:{bottom:"extra"}},
+    [commentsUrl+"recency&cursor=extra"]:{status:post,replies:[reply("45","42")]}
+  });
+  const args={include_comments:true,comments_sort:"mixed",comments_limit:1};
+  const ids=[];
+  for(let i=0;i<3;i++){
+    const c=(await f.read(args)).body.comments;
+    ids.push(c.items[0].id);
+    args.comments_cursor=c.next_cursor;
+  }
+  assert.deepEqual(ids,["43","44","45"]);
+  assert.equal(args.comments_cursor,undefined);
+  assert.equal(f.calls.filter(c=>c.url.endsWith("ranking_mode=likes")).length,2);
+});
+
+test("honor network limits, detect repeated cursors and retain verified replies if another page fails",async t=>{
+  const f=fixture(t,[],{
+    [commentsUrl+"likes"]:{status:post,replies:[reply("43","42")],cursor:{bottom:"same"}},
+    [commentsUrl+"likes&cursor=same"]:{status:post,replies:[reply("44","42")],cursor:{bottom:"same"}},
+    [commentsUrl+"recency"]:{status:{...post,id:"999"},replies:[reply("88","42")]}
+  });
+  for(const options of [{comments_pages:4},{comments_pages:0},{comments_pages:2,comments_limit:101},
+    {comments_cursor:"0:one~two"},{comments_sort:"mixed",comments_cursor:"0:bad~two~three"}]){
+    assert.equal((await f.read(options)).code,-32602);
+  }
+  assert.equal(f.calls.length,0);
+  const c=(await f.read({include_comments:true,comments_sort:"mixed",comments_pages:3})).body.comments;
+  assert.equal(c.partial,true);
+  assert.equal(c.pages_read,2);
+  assert.deepEqual(c.items.map(i=>i.id),["43","44"]);
+  assert.equal(f.calls.length,4);
+});

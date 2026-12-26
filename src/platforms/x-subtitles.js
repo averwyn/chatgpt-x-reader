@@ -1,4 +1,5 @@
 import {assetUrl, download} from "./x-assets.js";
+import {readTranscript} from "./x-audio.js";
 
 const origin = "https://video.twimg.com";
 const coverage = {
@@ -10,13 +11,17 @@ const coverage = {
   unavailable:"无法读取或验证字幕。未对音频进行转写。"
 };
 
-// Store only a playlist URL per video, never download audio or video variants.
+// Store CDN references internally. Captions alone never trigger media downloads.
 export function videoPlaylists(media) {
   return media.flatMap((m,i)=>{
     if (m?.type!=="video") return [];
-    const urls = Array.isArray(m.formats) ? m.formats.map(f=>f?.url) : [];
+    const formats = Array.isArray(m.formats) ? m.formats : [];
+    const urls = formats.map(f=>f?.url);
     const url = [...urls,m.url].map(value=>assetUrl(value,origin)).find(u=>u?.pathname.endsWith(".m3u8"));
-    return [{slot:i+1,url}];
+    const mp4 = [...formats,{url:m.url}].filter(f=>f?.url)
+      .sort((a,b)=>(a.bitrate || Infinity)-(b.bitrate || Infinity))
+      .map(f=>assetUrl(f.url,origin)).find(u=>u?.pathname.endsWith(".mp4"));
+    return [{slot:i+1,url,mp4,duration:m.duration}];
   });
 }
 
@@ -28,7 +33,7 @@ async function load(url,signal) {
   return text;
 }
 
-function tracks(text) {
+function tracks(text,type="SUBTITLES") {
   const result = [];
   for (const line of text.split("\n")) {
     if (!line.startsWith("#EXT-X-MEDIA:")) continue;
@@ -37,8 +42,8 @@ function tracks(text) {
     for (const m of line.slice(13).matchAll(/(?:^|,)\s*([A-Z0-9-]+)=(?:"([^"]*)"|([^,]*))/g)) {
       attrs[m[1]] = m[2] ?? m[3];
     }
-    if (attrs.TYPE === "SUBTITLES" && attrs.URI) result.push({
-      uri:attrs.URI,language:attrs.LANGUAGE || "und",default:attrs.DEFAULT==="YES",
+    if (attrs.TYPE === type && attrs.URI) result.push({
+      uri:attrs.URI,group:attrs["GROUP-ID"],language:attrs.LANGUAGE || "und",default:attrs.DEFAULT==="YES",
       auto_generated:/auto-generated/i.test([attrs.NAME,attrs.CHARACTERISTICS].join(" "))
     });
   }
@@ -117,15 +122,34 @@ async function readTrack(url,signal,segment) {
     nextSegment:end<files.length ? end+1 : undefined};
 }
 
-export async function readSubtitles(playlists,options,signal,slot) {
+export async function readVideo(playlists,options,signal,slot,binding) {
   const index = options.video_index ? options.video_index-1 : slot ? playlists.findIndex(p=>p.slot===slot) : 0;
   const info = {video_index:index>=0 ? index+1 : undefined,total_videos:playlists.length};
+  const video=playlists[index];
+  let text;
+  if (video?.url) {
+    try { text=await load(video.url,signal); } catch { /* Report a failed lookup separately from a missing track. */ }
+  }
+  const subtitles=await readSubtitles(video,text,options,signal,info);
+  if (!options.transcribe_if_missing) return {subtitles};
+  if (subtitles.status==="no_track" && !text?.includes("#EXT-X-SESSION-KEY:")) {
+    const tracksAvailable=tracks(text ?? "","AUDIO");
+    const audio=tracksAvailable.find(a=>a.group==="audio-64000") ?? tracksAvailable.find(a=>a.default) ?? tracksAvailable[0];
+    const transcript=await readTranscript(video,audio,options,binding);
+    return {subtitles,transcript:{video_index:info.video_index,...transcript}};
+  }
+  const needed = !["available","partial"].includes(subtitles.status);
+  return {subtitles,transcript:{status:needed ? "skipped" : "not_needed",cues:[],
+    coverage:needed ? "未确认视频缺少字幕，未转写音频。" : "优先使用已有字幕。"}};
+}
+
+async function readSubtitles(video,text,options,signal,info) {
   const result = (status,cues=[])=>({...info,status,cues,coverage:coverage[status]});
-  if (!playlists[index]) return result("no_video");
-  const master = playlists[index].url;
+  if (!video) return result("no_video");
+  const master = video.url;
+  if (!master && video.mp4 && options.transcribe_if_missing) return result("no_track");
+  if (!text?.startsWith("#EXTM3U")) return result("unavailable");
   try {
-    const text = await load(master,signal);
-    if (!text.startsWith("#EXTM3U")) throw Error("Missing playlist");
     const choices = tracks(text);
     if (!choices.length) return result("no_track");
     info.languages = [...new Set(choices.map(c=>c.language))];

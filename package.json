@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
+    "dev:local": "node scripts/local.mjs",
+    "read": "node scripts/local.mjs --read",
+    "smoke:recognition": "node scripts/smoke-recognition.mjs",
     "smoke": "node scripts/smoke.mjs"
   }
 }

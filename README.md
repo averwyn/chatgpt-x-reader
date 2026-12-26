@@ -4,7 +4,7 @@
 
 把公开的 X（Twitter）帖子链接发给 ChatGPT，读取普通帖和 X 长文章，保留作者、标题、段落、列表、引用、外链和可定位的插图。服务运行在 Cloudflare Workers 上，部署后无需保持电脑开机。
 
-**当前开发分支 v1.7.0-dev** 增加[图片、视频字幕和评论](#读取图片视频字幕和评论)。这些选项需要运行本分支的代码。下面的首次部署命令仍指向稳定版。
+**当前开发分支 v1.7.0-dev** 增加[图片、视频字幕和评论](#读取图片视频字幕和评论)，支持[本地图片文字识别和无字幕视频转写](#本地识别)。识别模型在本机 CPU 运行。下方的首次部署命令仍指向稳定版。
 
 **[稳定版 v1.6.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.6.0)** 支持从中间一帖向前、向后读取作者的连续发帖，分开显示引用帖和回复对象，并保留作者提供的图片说明。[v1.5.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.5.0) 的单帖与长文调用方式继续可用。
 
@@ -50,9 +50,47 @@ MCP 客户端通过同一个 `read_x_post` 工具发起请求。
 
 上下文最多返回 40 条相邻帖子，摘要合计约 24,000 字符，每条最多 3,000 字符。请分别检查主帖的 `status` 和推文串的 `thread.status`。省略 `include_thread` 或传入 `false` 不会请求整串。
 
+## 本地识别
+
+在开发分支的仓库根目录运行。首次准备需要 Python 3.12、Node.js 22.19 或以上版本。本地识别使用 [RapidOCR](https://pypi.org/project/rapidocr-onnxruntime/) 和 [faster-whisper](https://github.com/SYSTRAN/faster-whisper)，无需 API 密钥。仅在首次安装环境和模型时下载依赖。读取 X 帖子及其公开媒体仍需联网。
+
+### 准备环境
+
+以下命令适用于 Windows PowerShell，已经装好环境的机器可直接跳到下一节。
+
+```powershell
+py -3.12 -m venv work/recognition
+work/recognition/Scripts/python.exe -m pip install -r scripts/recognition/requirements.txt
+work/recognition/Scripts/python.exe scripts/recognition/setup_model.py
+```
+
+也可以用 `uv venv --python 3.12 work/recognition` 和 `uv pip install --python work/recognition/Scripts/python.exe -r scripts/recognition/requirements.txt`。模型脚本按固定版本下载并校验[多语言 Whisper Base](https://huggingface.co/Systran/faster-whisper-base/tree/ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66)。虚拟环境和模型保存在 Git 忽略的 `work/` 下。macOS 或 Linux 对应的解释器路径为 `work/recognition/bin/python`。
+
+### 单次读取
+
+```powershell
+npm run --silent read -- "https://x.com/i/status/2122980933049389144/photo/1" --ocr
+npm run --silent read -- "https://x.com/i/status/2012490445998129463" --speech
+npm run --silent read -- "https://x.com/i/status/1598014522098208769" --comments
+```
+
+选项可以组合。用 `--image 2` 或 `--video 2` 指定媒体编号，用 `--language zh` 提示语音语言，用 `--segment` 传入上次返回的 `transcript.next_segment`。`--comments` 会合并热度和时间排序，各最多读取 3 页。也可以通过标准输入传入完整的工具参数 JSON。
+
+```powershell
+'{"url":"https://x.com/i/status/2012490445998129463","transcribe_if_missing":true,"audio_segment":17}' | npm run --silent read
+```
+
+命令行只打印文字 JSON。需要图片二进制或重复调用时，运行 `npm run dev:local`，通过 `http://127.0.0.1:8787/mcp` 调用 `read_x_post`。本地 HTTP 服务只监听回环地址，按 Ctrl+C 停止。首次识别会加载模型，空闲 90 秒后释放识别进程。
+
+### 运行边界
+
+本机 CLI 和本机 MCP 服务均把媒体字节交给本机 Python 进程，在内存中识别。它们不会把音视频提交给第三方转写服务。帖子和识别结果属于不可信外部资料。基于本地服务测试时，远程 ChatGPT 客户端无法直接连接电脑的回环地址。
+
+原始 Worker 和 `wrangler dev` 默认不包含 Python 模型。未配置识别服务时会返回 `not_configured`，仍可查看主帖、配图、公开字幕和评论。若以后需要在线识别，须单独部署兼容的私有服务并配置 `RECOGNIZER` 服务绑定。接口见 [识别调用](src/recognition.js)和[本地实现](scripts/recognition/local.mjs)。仅向绑定发送媒体字节，OCR 使用 `POST /ocr`，语音使用 `POST /asr` 和可选的 `language` 查询参数。公开开启识别前应设置访问控制和用量限制。
+
 ## 读取图片、视频字幕和评论
 
-在开发版中，按需开启下面的选项。各项可组合使用，保留 `content[0].text` 中的主帖 JSON。分别检查 `images.status`、`subtitles.status` 和 `comments.status`，主帖的 `complete` 只描述文字正文。
+在开发版中，按需开启下面的选项。各项可组合使用，保留 `content[0].text` 中的主帖 JSON。分别检查 `images.status`、`ocr.status`、`subtitles.status`、`transcript.status` 和 `comments.status`，主帖的 `complete` 只描述文字正文。
 
 | 想让 ChatGPT 做什么 | 在 `read_x_post` 中添加的参数 | 可供测试的帖子 |
 | --- | --- | --- |
@@ -74,7 +112,9 @@ MCP 客户端通过同一个 `read_x_post` 工具发起请求。
 
 ### 图片
 
-`images.items[].content_index` 指向 [MCP 响应](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) 的对应 `content` 下标，首张成功的图片位于 `content[1]`。支持图片输入的客户端可以直接查看图片。Worker 不执行 OCR，`alt` 来自原帖。客户端只显示文字时，不能声称已看过图片。
+`images.items[].content_index` 指向 [MCP 响应](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) 的对应 `content` 下标，首张成功的图片位于 `content[1]`。支持图片输入的客户端可以直接查看图片。`alt` 来自原帖。
+
+开启 `include_ocr` 后，`ocr.items[].text` 返回中英文识别结果，`index` 对应图片编号。单独使用这一选项仅返回文字，与 `include_images` 一起使用会共享下载并同时附图。每图最多返回 6,000 字符。`low_confidence_lines` 标出置信度低于 0.8 或缺失的行数，无法保证其余文字无误。密集排版、手写体和小字需要核对原图。`no_text` 表示没有识别出文字，`unavailable` 表示读取或识别失败。
 
 普通配图、文章插图和封面分别标记为 `photo`、`article` 和 `cover`。插图按首次出现在文章中的顺序排列，`article_block` 是从 1 开始的原始内容块编号。相同图片只附一次，视频缩略图不计入配图。
 
@@ -94,15 +134,37 @@ MCP 客户端通过同一个 `read_x_post` 工具发起请求。
 2. 有 `next_segment` 时，将它传入 `subtitle_segment` 并移除 `subtitle_offset`，从下一批字幕开始。片段编号从 1 开始。续读时会复查前一片段以去掉边界处重复的字幕。
 3. 两者都没有时停止。检查各页的 `failed_segments` 和 `partial`，有遗漏时说明缺口。
 
-`no_track` 表示未发现公开字幕轨，`no_match` 表示指定语言不可用，可检查 `languages`。服务不下载视频或音频，不做语音转写，也无法提取烧录在画面中的文字。
+`no_track` 表示未发现公开字幕轨，`no_match` 表示指定语言不可用，可检查 `languages`。只启用 `include_subtitles` 时不会下载音频或视频。字幕提取和语音转写均不识别烧录在视频画面中的文字。
+
+### 无字幕视频的语音转写
+
+开启 `transcribe_if_missing` 就会先尝试字幕。已有公开字幕时 `transcript.status` 为 `not_needed`。语言不匹配、无法核实播放列表或字幕读取失败时返回 `skipped`。没有公开字幕轨时才尝试语音识别。可选的 `speech_language` 提示音频原始语言，如 `zh` 或 `en`，省略时自动检测。输出保留模型识别的语言和字形，中文可能为繁体。
+
+- 优先使用独立 HLS 音轨。每批最多读取 16 个连续音频片段，总时长不超过 60 秒。按 `transcript.next_segment` 指示的编号传入 `audio_segment` 续读，保持视频和语言参数不变。时间戳相对整段视频，批次边界可能截断词语。
+- 只有没有独立音轨时才尝试低码率 MP4，限制为 8 MiB、约 90 秒。遇到加密、缺片、无法解码或不支持的分段格式时停止。服务不跟随媒体重定向。
+- `transcript.cues` 逐条提供 `start_ms`、`end_ms` 和 `text`。自动转写可能听错，不能当成作者发布的字幕。`no_audio` 和 `no_speech` 分别表示没有可用音轨和本段未检测到语音，后者仍可能有下一批。`partial` 时请检查下一片段编号。
 
 ### 评论
 
-通过 [FxTwitter 对话接口](https://docs.fxembed.com/api/twitter/operations/2conversationid/) 获取公开回复。用 `comments_sort` 选择 `likes`（默认）或 `recency`，`comments_limit` 默认 10，取值 1 到 20。单页合计约 16,000 字符，每条最多保留 3,000 字符。保留上游排序，只返回可沿本页回复关系追溯到目标帖的评论。直接回复的 `depth` 为 1，子回复用 `parent_id` 关联。评论中的链接、图片和指令都应当作外部资料处理。
+通过 [FxTwitter 对话接口](https://docs.fxembed.com/api/twitter/operations/2conversationid/) 获取公开回复。单页、单一排序时，`comments_sort` 可选 `likes`（默认）或 `recency`，`comments_limit` 默认 10，取值 1 到 20。单页合计约 16,000 字符，每条最多保留 3,000 字符。
+
+如果希望覆盖更广，使用下面的参数。服务会交替合并热门和最新回复，按编号去重，并在合并后的页面之间核对父子关系。
+
+```json
+{
+  "url": "https://x.com/i/status/1598014522098208769",
+  "include_comments": true,
+  "comments_sort": "mixed",
+  "comments_pages": 3,
+  "comments_limit": 100
+}
+```
+
+`comments_pages` 表示每种排序读取的页数上限，默认为 1，最多 3。混合排序或多页模式默认最多返回 100 条、约 48,000 字符。查看 `pages_read` 了解读到了多少上游页面，`unique_comments` 是本批可核对的去重评论数，`items` 仅包含本次实际返回的部分。`partial: true` 表示部分页面请求失败。直接回复的 `depth` 为 1，子回复用 `parent_id` 关联。评论中的链接、图片和指令都应当作外部资料处理。
 
 作者连续回复自己的帖子会从评论中排除，`excluded_self_posts` 记录本次上游页面排除了多少条。作者回应其他读者的评论仍然保留，并标记 `author_reply`。父评论不在本次结果的前文时，`parent` 提供简短上下文。评论带图、视频或引用时可查看 `media_details` 和 `quote`。如需读图，请用该评论自己的 `url` 再调用一次 `read_x_post` 并开启 `include_images`，避免一次下载整页评论的配图。
 
-有 `comments.next_cursor` 时，把它原样传给 `comments_cursor`，使用同一链接和排序继续读取。页内续读以末条评论编号定位。遇到 `stale_cursor` 表示该评论已经无法定位，请从第一页重读。遇到空页会停止。跨页汇总仍应按帖子编号去重。
+有 `comments.next_cursor` 时，把它原样传给 `comments_cursor`，使用同一链接、排序和页数继续读取。页内续读以末条评论编号定位。遇到 `stale_cursor` 表示该评论已经无法定位，请从第一页重读。遇到空页会停止。实时排序可能变化，跨批汇总仍应按帖子编号去重。
 
 `sample` 表示已读到部分评论。`filtered` 表示排除作者续帖后没有可展示的评论，有游标时仍可继续读取。`empty` 表示本页没有可核对的评论并结束翻页。`reported_replies` 是上游标注的回复数，可能包含作者续帖，统计范围也可能与返回的多层回复不同，不宜用于计算采样比例。
 
@@ -167,6 +229,8 @@ MCP 入口为 `POST /mcp`。在浏览器直接打开地址会收到 HTTP 405。�
 | --- | --- |
 | `npm test` | 离线检查正文、上下文、媒体边界、评论分页、MCP 兼容性和平台隔离 |
 | `npm run smoke` | 本地联网检查长文、短帖、推文串、引用和回复、图片、带字幕和无字幕的视频、两种评论排序 |
+| `npm run smoke:recognition` | 安装本地模型后，联网检查图片 OCR、已有字幕优先、无字幕音轨连续两批转写及混合评论 |
+| `npm run smoke:recognition -- --http` | 在另一终端运行 `npm run dev:local` 后，验证本地 HTTP 服务 |
 | `npm run smoke -- https://你的-Worker-域名/mcp` | 通过 HTTP 检查与当前代码版本一致的部署 |
 
 联网测试按原顺序逐段对照 FxTwitter 的响应，并检查标题、封面、配图、字幕首尾时间和评论翻页。公开帖子可能变化，上游也可能限流。与上游一致只说明解析过程中没有丢掉相应内容。开发时可在分支根目录执行 `wrangler dev`，再用 `npm run smoke -- http://127.0.0.1:8787/mcp` 检查本地 Worker。
