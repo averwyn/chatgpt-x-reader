@@ -131,7 +131,7 @@ export async function readVideo(playlists,options,signal,slot,binding) {
     try { text=await load(video.url,signal); } catch { /* Report a failed lookup separately from a missing track. */ }
   }
   const subtitles=await readSubtitles(video,text,options,signal,info);
-  if (!options.transcribe_if_missing) return {subtitles};
+  if (!options.transcribe_if_missing && !options.estimate_transcription) return {subtitles};
   if (subtitles.status==="no_track" && !text?.includes("#EXT-X-SESSION-KEY:")) {
     const tracksAvailable=tracks(text ?? "","AUDIO");
     const audio=tracksAvailable.find(a=>a.group==="audio-64000") ?? tracksAvailable.find(a=>a.default) ?? tracksAvailable[0];
@@ -147,7 +147,7 @@ async function readSubtitles(video,text,options,signal,info) {
   const result = (status,cues=[])=>({...info,status,cues,coverage:coverage[status]});
   if (!video) return result("no_video");
   const master = video.url;
-  if (!master && video.mp4 && options.transcribe_if_missing) return result("no_track");
+  if (!master && video.mp4 && (options.transcribe_if_missing || options.estimate_transcription)) return result("no_track");
   if (!text?.startsWith("#EXTM3U")) return result("unavailable");
   try {
     const choices = tracks(text);

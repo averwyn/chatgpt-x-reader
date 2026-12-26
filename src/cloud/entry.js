@@ -23,9 +23,9 @@ export function cloudFetch(request,env) {
 
 // The same named object owns the daily ledger and the whole media pipeline.
 // Local calls to the recognizer don't cross another Durable Object boundary.
-export function objectHandler(ai,storage,dailyLimit) {
-  const service=cloudRecognizer(ai,storage,dailyLimit);
-  const binding=service.enabled ? {parallelImages:true,fetch:req=>service.fetch(req)} : undefined;
+export function objectHandler(ai,storage,dailyLimit,detect) {
+  const service=cloudRecognizer(ai,storage,dailyLimit,Date.now,detect);
+  const binding=service.enabled ? {...service,parallelImages:true} : undefined;
   return {fetch(request) {
     if (new URL(request.url).pathname==="/mcp") {
       return reader.fetch(request,{RECOGNIZER:binding});

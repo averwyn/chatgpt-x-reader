@@ -5,14 +5,18 @@ export const recognitionErrors = {
   model_unavailable:"当前账号无法使用所选识别模型。",
   not_configured:"当前服务未启用识别。",
   too_large:"媒体超过识别服务的单次限制。",
+  unreliable_transcript:"低价转写出现异常重复、文字或时间戳，已丢弃结果。可改用标准模式，重新转写会另计用量。",
   unknown_duration:"无法确认视频时长，已跳过云端转写。"
 };
 
 // Call only an explicitly injected, private service binding. The MCP client
 // supplies neither a model endpoint nor media bytes. No ambient network fallback.
-export async function recognize(binding,task,bytes,mime,language,durationMs) {
+export async function recognize(binding,task,bytes,mime,language,durationMs,mode,skipSilence,vad) {
   const url = new URL("https://recognizer.internal/"+task);
   if (language) url.searchParams.set("language",language);
+  if (mode==="economy") url.searchParams.set("mode",mode);
+  if (skipSilence===false) url.searchParams.set("skip_silence","false");
+  else if (vad) url.searchParams.set("vad","true");
   const headers={"Content-Type":mime};
   if (Number.isSafeInteger(durationMs)) headers["X-Media-Duration-Ms"]=String(durationMs);
   const request = new Request(url,{method:"POST",redirect:"manual",

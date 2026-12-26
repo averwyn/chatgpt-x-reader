@@ -104,6 +104,18 @@ test("zero AI budget still offloads media, leaves original images and captions a
   assert.ok(r.sources.every(s=>s.inside && !s.src.includes("sound.m3u8")));
 });
 
+test("the gateway forwards quotes and ranges even when inference is disabled",async t=>{
+  const r=mockReader(t,"0");
+  const options={estimate_transcription:true,speech_mode:"economy",audio_start_seconds:0,audio_end_seconds:2};
+  const p=await data(await invoke(r.namespace,call(options)));
+  assert.equal(r.calls.length,1);
+  assert.equal(p.transcript.status,"estimated");
+  assert.equal(p.transcript.plan.estimated_neurons,2.057);
+  assert.deepEqual(r.calls[0].params.arguments,{url,...options});
+  assert.equal(r.jobs.length,0);
+  assert.ok(!r.sources.some(s=>s.src.endsWith(".m4s") || s.src.endsWith(".mp4")));
+});
+
 test("pass through the original object response stream without reserializing it or redoing work on failure",async t=>{
   const r=mockReader(t);
   for (const option of ["include_thread","include_comments","include_images","include_ocr","include_subtitles","transcribe_if_missing"]) {

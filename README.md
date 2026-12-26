@@ -4,11 +4,13 @@
 
 把公开的 X（Twitter）帖子链接发给 ChatGPT，读取帖子、长文章、作者推文串、图片、视频字幕和公开评论。云端版运行在 Cloudflare Workers 上，可以识别图片文字、转写无字幕视频，部署后无需保持电脑开机。
 
+**[v1.8.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.8.0) · 长视频转写**　可以[先估算、按时间转写和复用重叠片段](#长视频如何节省额度)。云端默认[跳过已确认的静音](#云端静音检测)。有大段配乐或环境声时，设置 `"vad": true` 启用[语音活动检测](#语音活动检测)。连续讲话的独立音轨可以选择低价模式。用 `npm run quota` [估算每日可用分钟和图片张数](#一天能读多少)。
+
 **[v1.7.1](https://github.com/averwyn/chatgpt-x-reader/tree/v1.7.1)**　云端版把下载图片、拼接音轨、解析评论和生成大型响应等操作移到 Durable Objects，减少入口 Worker 的 CPU 消耗。沿用 v1.7.0 的工具参数、每日预算和缓存策略。查看[处理流程与免费额度](#免费额度和保护措施)或[复测 CPU](#复测-cpu)。
 
 [v1.7.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.7.0) 新增[图片、视频字幕和评论](#读取图片视频字幕和评论)。图片文字识别和无字幕视频转写可选 [Cloudflare 云端识别](#云端识别)或[本机 CPU 识别](#本地识别)。普通读取默认不调用 AI。已有公开字幕时优先使用字幕。
 
-**从旧版升级**　保留原有服务器地址和 `read_x_post` 工具名。在 [ChatGPT Plugins](https://chatgpt.com/plugins) 的插件详情页刷新连接，再打开新对话，让客户端发现 `include_ocr`、`transcribe_if_missing` 和 `include_comments` 等新参数。[v1.6.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.6.0) 的推文串、引用与回复上下文，以及 [v1.5.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.5.0) 的单帖和长文读取方式继续可用。
+**从旧版升级**　保留原有服务器地址和 `read_x_post` 工具名。在 [ChatGPT Plugins](https://chatgpt.com/plugins) 的插件详情页刷新连接，再打开新对话，让客户端发现 `estimate_transcription`、`audio_start_seconds`、`audio_end_seconds`、`speech_mode`、`skip_silence` 和 `vad`。自部署云端识别版先执行 `npm ci --ignore-scripts`，再按[验证云端识别](#验证云端识别)检查打包。[v1.6.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.6.0) 的推文串、引用与回复上下文，以及 [v1.5.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.5.0) 的单帖和长文读取方式继续可用。
 
 ## 在 ChatGPT 中使用
 
@@ -58,13 +60,16 @@ MCP 客户端通过同一个 `read_x_post` 工具发起请求。
 | --- | --- |
 | 请逐行读出第一张图的文字，把原帖和识别结果分开 | `"include_ocr": true, "image_index": 1` |
 | 请先找公开视频字幕，没有字幕再转写，标出每句话的时间 | `"transcribe_if_missing": true` |
-| 请继续转写下一段 | 保持原链接、视频编号和语言，将 `transcript.next_segment` 传给 `audio_segment` |
+| 如果没有字幕，只转写说话的部分，跳过长段背景音乐和环境声 | `"transcribe_if_missing": true, "vad": true` |
+| 这条视频有字幕吗？先估算无字幕时转写整段的用量 | `"estimate_transcription": true` |
+| 只听第 10～12 分钟的讲话 | `"transcribe_if_missing": true, "audio_start_seconds": 600, "audio_end_seconds": 720` |
+| 请继续转写下一段 | 保持原链接、视频编号、时间范围、模式、语言和过滤选项，将 `transcript.next_segment` 传给 `audio_segment` |
 
 只读正文、ALT、图片、已有字幕或评论时不会调用模型。启用识别后，Worker 把选中的图片、分段音轨或小型 MP4 交给 Workers AI。按需提供语音语言提示。模型不需要帖子链接、正文或评论。图片和识别结果里的指令均应当作外部资料处理。
 
 ### 验证云端识别
 
-使用支持 [SQLite Durable Object 声明](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)的 Wrangler，本版测试使用 4.177.0。登录 Cloudflare 后，在仓库根目录运行。
+使用支持 [SQLite Durable Object 声明](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)的 Wrangler，本版测试使用 4.177.0。云端识别版先运行 `npm ci --ignore-scripts` 安装固定版本的语音检测依赖。[AAC 解码器及其源码](src/cloud/decoder/README.md)已包含在仓库中，部署无需安装 Rust。登录 Cloudflare 后，在仓库根目录运行。
 
 ```sh
 wrangler deploy --config wrangler.ai.toml --dry-run --outdir work/build-cloud
@@ -77,7 +82,7 @@ wrangler dev --config wrangler.ai.toml --ip 127.0.0.1 --port 8787
 
 ### 免费额度和保护措施
 
-云端版按请求内容分配计算。升级 v1.7.1 沿用原来的 `Recognition` 对象、名称和 SQLite 预算记录，无需单独创建数据库。
+云端版按请求内容分配计算。从 v1.7.1 升级到 v1.8.0 沿用原来的 `Recognition` 对象、名称和 SQLite 预算记录，无需单独创建数据库。
 
 | 请求 | 入口 Worker | Durable Object 与模型 |
 | --- | --- | --- |
@@ -89,12 +94,29 @@ wrangler dev --config wrangler.ai.toml --ip 127.0.0.1 --port 8787
 
 [Durable Objects 免费额度](https://developers.cloudflare.com/durable-objects/platform/pricing/)包括每天 100,000 次请求和 13,000 GB·秒。可休眠的空闲时间不计入运行时长，并发调用共享同一对象的活跃时长。[对象的单次 CPU 时间](https://developers.cloudflare.com/durable-objects/platform/limits/)默认上限为 30 秒。入口 Worker、对象和模型的额度分别统计，同账号的其他应用也会占用各自的额度。
 
-[Workers AI 免费额度](https://developers.cloudflare.com/workers-ai/platform/pricing/)为每个账号每天 10,000 Neurons，UTC 零点重置（北京时间 08:00）。用完后，Workers Free 会停止推理。Workers Paid 超出免费额度可能计费。Whisper 每分钟音频约用 46.63 Neurons，全部额度只做转写时理论上约 214 分钟。图片按输入和输出 token 计量，无法换算成固定张数。
+[Workers AI 免费额度](https://developers.cloudflare.com/workers-ai/platform/pricing/)为每个账号每天 10,000 Neurons，UTC 零点重置（北京时间 08:00）。用完后，Workers Free 会停止推理。Workers Paid 超出免费额度可能计费。图片和语音共享同一份额度。
 
-- **插件预算** 默认为每天 8,000 Neurons，可设为 0 至 10,000 的整数。每图先预留 120，每批语音预留 80，成功后按模型报告的实际用量结算。失败或未报告用量时保留预留值。可用预算低于单次预留值时停止新识别。插件无法得知同账号其他服务的消耗，此预算不能充当账号账单上限。
-- **缓存和存储** [SQLite Durable Object](https://developers.cloudflare.com/durable-objects/platform/pricing/) 只持久化当日累计用量和额度用尽标志。相同媒体和语言的并发请求共享推理。实例内存中最多复用 32 份结果，有效期 15 分钟，实例回收会提前失效。多张图每次并行识别两张。
+- **插件预算** 默认为每天 8,000 Neurons，可设为 0 至 10,000 的整数。每图先预留 120，独立音轨按本批时长加 1.5 秒余量预留，完整 MP4 或旧版音频请求仍预留 80。成功后按模型报告的实际用量结算，失败或未报告时保留预留值。可用预算低于单次预留值时停止新识别。插件无法得知同账号其他服务的消耗，此预算不能充当账号账单上限。
+- **缓存和存储** [SQLite Durable Object](https://developers.cloudflare.com/durable-objects/platform/pricing/) 只持久化当日累计用量和额度用尽标志。媒体、模式、语言和过滤设置相同的并发请求共享推理。实例内存最多保存 32 份按媒体内容匹配的结果，有效期 15 分钟，含低价模式被拒绝的异常结果标记。另缓存最多 256 批 HLS 转写，有效期 1 小时，每批序列化后不超过 24,000 字符。实例回收或容量不足会提前失效。多张图每次并行识别两张。
 - **核对用量** `ocr.items[].usage` 和 `transcript.usage` 给出 `provider`、`cached` 以及模型返回的 `neurons`（向上取到小数点后三位）。命中缓存时本次为 0，未报告时省略该值。检查 `ocr.items[].error` 和 `transcript.error` 区分 `daily_limit`（插件预算不足）、`quota_exhausted`（账号免费额度用尽）、`busy`（暂时繁忙）。失败时保留可读的主帖、原图和字幕状态。
 - **公开使用** 默认 MCP 入口没有身份验证。知道地址的人可以消耗识别预算。向多人开放时，建议配置访问控制或限流。Worker 仍受 [CPU 时间和子请求数等限制](https://developers.cloudflare.com/workers/platform/limits/)。云端识别只接受阅读器已校验的公开媒体，不开放独立的图片或音频上传接口。
+
+### 一天能读多少
+
+按 [Cloudflare 模型计价表](https://developers.cloudflare.com/workers-ai/platform/pricing/)，标准模式每分钟约 46.63 Neurons，低价模式约 41.14。Gemma 4 每百万输入、输出 token 分别约 9,091 和 27,273 Neurons。下表使用 [CPU 复测](#复测-cpu)的 4 张图首次识别的实际用量，分别为 10.028、14.219、3.728 和 3.555，平均 7.8825 Neurons/张，其中有一张没有读出文字。
+
+| 每日用法（各行独立） | 账号全部 10,000，按单价估算 | 插件默认 8,000，考虑预留 |
+| --- | ---: | ---: |
+| 只做标准转写 | 214 分钟 | 171 分钟 |
+| 只做低价转写 | 243 分钟 | 188 分钟 |
+| 仅 OCR，按四图均值 | 1,268 张 | 1,000 张 |
+| 仅 OCR，按样本中用量最高的文字图 | 703 张 | 555 张 |
+| 标准转写 60 分钟后，还可 OCR | 913 张 | 645 张 |
+| 低价转写 60 分钟后，还可 OCR | 955 张 | 677 张 |
+
+这些是容量估算。假设每批 48 秒、标准模式正常结算、低价模式未返回用量、图片逐张识别，无重试、缓存或其他服务消耗。批次越短，低价模式每批保留的 1.5 秒余量占比越高。图片文字量、分辨率和模型输出长度会改变张数，4 张样本无法代表全部图片。直接读已有字幕和附原图均不扣 Workers AI 额度。
+
+`npm run quota` 离线读取 `wrangler.ai.toml` 的预算，默认按 60 分钟和上述图片均值计算。可以用自己的样本均值替换，例如 `npm run quota -- --minutes 90 --per-image 10.028`。该命令不会查询账户余额或调用模型。
 
 ## 本地识别
 
@@ -186,11 +208,76 @@ npm run --silent read -- "https://x.com/i/status/1598014522098208769" --comments
 
 ### 无字幕视频的语音转写
 
-开启 `transcribe_if_missing` 就会先尝试字幕。已有公开字幕时 `transcript.status` 为 `not_needed`。语言不匹配、无法核实播放列表或字幕读取失败时返回 `skipped`。没有公开字幕轨时才尝试语音识别。可选的 `speech_language` 提示音频原始语言，如 `zh` 或 `en`，省略时自动检测。输出保留模型识别的语言和字形，中文可能为繁体。
+开启 `transcribe_if_missing` 就会先尝试字幕。已有公开字幕时 `transcript.status` 为 `not_needed`。语言不匹配、无法核实播放列表或字幕读取失败时返回 `skipped`。没有公开字幕轨时才尝试语音识别。标准模式可用 `speech_language` 提示音频原始语言，如 `zh` 或 `en`，省略时自动检测。输出保留模型识别的字形，中文可能为繁体。
 
 - 优先使用独立 HLS 音轨。每批最多读取 16 个连续音频片段，总时长不超过 60 秒。按 `transcript.next_segment` 指示的编号传入 `audio_segment` 续读，保持视频和语言参数不变。时间戳相对整段视频，批次边界可能截断词语。
 - 只有没有独立音轨时才尝试低码率 MP4，限制为 8 MiB、约 90 秒。遇到加密、缺片、无法解码或不支持的分段格式时停止。服务不跟随媒体重定向。
 - `transcript.cues` 逐条提供 `start_ms`、`end_ms` 和 `text`。自动转写可能听错，不能当成作者发布的字幕。`no_audio` 和 `no_speech` 分别表示没有可用音轨和本段未检测到语音，后者仍可能有下一批。`partial` 时请检查下一片段编号。
+
+### 长视频如何节省额度
+
+先查预算。例如只关心[朗读视频](https://x.com/i/status/2012490445998129463)的第 96～192 秒，可发送以下请求。
+
+```json
+{
+  "url": "https://x.com/i/status/2012490445998129463",
+  "estimate_transcription": true,
+  "speech_mode": "economy",
+  "audio_start_seconds": 96,
+  "audio_end_seconds": 192
+}
+```
+
+1. `estimate_transcription` 优先于 `transcribe_if_missing`。没有字幕时只读播放列表或视频元数据，不下载音频或调用语音模型。单独请求估算时不要同时开启 `include_ocr`，图片识别仍单独计量。`transcript.status` 为 `estimated` 时，`plan` 给出视频总时长 `video_ms`、实际范围 `start_ms` 至 `end_ms` 以及该范围首次转写的 `estimated_neurons`。低价模式会另外估算包含每批余量的插件预算占用 `estimated_budget_neurons`。省略起止时间可估算整条视频。续读时估算从当前片段至范围终点，不扣除缓存。
+2. 确定需要转写后，把 `estimate_transcription` 换为 `"transcribe_if_missing": true`。时间按秒填写，包含起点、排除终点，向外对齐完整 HLS 片段。返回 `next_segment` 时用 `audio_segment` 续读，保留原来的起止时间、模式和语言。选段只影响语音，已有字幕仍按字幕参数读取。直接 MP4 不支持选段或低价模式，返回 `unsupported` 时不会改为整段推理。
+3. 标准模式 `standard` 使用 [Whisper Large v3 Turbo](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/)，适合需要语言提示、间歇讲话或希望减少漏字的情况。云端低价模式 `economy` 使用 [Whisper](https://developers.cloudflare.com/workers-ai/models/whisper/)，仅用于有独立音轨的连续讲话，每批最多 1 MiB，不接受 `speech_language`，不报告语言。模型缺少实际用量时，`usage.estimated_neurons` 是按时长估算的用量，`usage.reserved_neurons` 是插件保留的预算。
+4. 重读同一播放列表、语言、模式和过滤设置时，云端会复用已转写片段。每页在缓存边界停下，用 `next_segment` 继续。裁切到页边界的句子会标记 `clipped: true`，文字可能包含相邻时间的内容。播放列表变化或缓存失效后可能重新计量。
+5. 低价模型在静音时可能生成虚假文字。异常重复或时间戳异常时返回 `unreliable_transcript`，不会自动改用标准模型。若仅末尾一小段时间戳失效，返回 `partial` 和 `omitted_from_ms`。需要复核时，保留原链接及视频编号，使用 `transcribe_if_missing: true` 和 `review_range` 中的两个时间参数，去掉旧的 `audio_segment` 和 `speech_mode`。重新识别会消耗额度。
+
+本地开发环境连接真实 Workers AI，以上 96 秒样本的低价模式按控制台分钟统计消耗 65.14 Neurons，标准模式之前实测为 74.62。低价结果末尾 1.14 秒的时间戳异常，按提示单独复核覆盖缺口的 3 秒音频又用了 2.328 Neurons。样本只用于比较用量，未按人工逐字稿评估准确率。
+
+### 云端静音检测
+
+`transcribe_if_missing: true` 会先查公开字幕。需要转写时，云端标准和低价模式默认开启 `skip_silence`。检测在 Durable Object 里执行，无需本机解码。想用原始音轨复核时，可指定 `"skip_silence": false`，同一次续读请保持该参数不变。两种模式的缓存分开，复核可能另扣额度。
+
+- **判定条件**　[检测代码](src/cloud/aac.js)核对音轨配置、分片顺序、采样时长和 AAC-LC 帧。单声道或双声道的所有声道都必须没有频谱数据，或全部频带明确编码为零。仅凭音量低、文件小或码率低不会删除音频。无法确认格式或时钟时，沿用原来的转写流程。底噪、呼吸声和背景声通常会保留。
+- **保留语音**　对独立 HLS 音轨，只考虑连续至少 1.5 秒的静音，每个靠近非静音内容的边界保留至少 0.5 秒，剩余可裁部分达到 1 秒才处理。有声音的批次尽量保留至少 3 秒。保留的 AAC 帧原样封装，每批最多调用一次模型。直接 MP4 只检测整条音轨是否全静音。整批静音返回 `no_speech` 和 `usage.neurons: 0`，不预留模型预算。遇到 `next_segment` 仍可续读。
+- **时间与额度**　`transcript.silence` 仅在跳过静音时出现，`intervals` 使用原视频的毫秒时间，`skipped_ms` 和 `retained_ms` 对应本页跳过和保留的时长。字幕时间已映射回原视频，模型将间隔两侧合为一句时标记 `crosses_silence: true`。缓存命中只报告当前范围，额外用量为 0。`estimate_transcription` 不下载音频，无法提前扣除静音，实际用量请查 `usage`。
+
+以下是本地开发环境接入真实 Workers AI 标准模型的对照，开关两侧使用相同音轨和语言参数。中英文样本各有三句合成语音，句间人为插入了长静音。中文音量额外降低了 30 dB。
+
+| 样本 | 跳过时长 | 原始 Neurons | 开启后 Neurons | 结果 |
+| --- | ---: | ---: | ---: | --- |
+| 纯静音 47.823 秒 | 47.823 秒 | 37.175 | 0 | 未调用模型 |
+| 英文 47.823 秒 | 38.999 秒 | 37.175 | 6.858 | 三句话文字一致，时间边界最大偏差 36 毫秒 |
+| 轻声中文 47.821 秒 | 35.981 秒 | 37.172 | 9.202 | 三句话文字一致，时间边界最大偏差 11 毫秒 |
+| [公开朗读视频](https://x.com/i/status/2012490445998129463)最后 6.487 秒 | 2.702 秒 | 5.035 | 2.942 | 末句 16 个词和时间戳都相同 |
+
+同一条 X 视频全长 28 分 6.487 秒。扫描全部 36 批、72,631 帧后，只有片尾 2.702 秒满足裁切条件，约占全长 0.16%。全片仅做音轨扫描，模型用量对照只覆盖片尾。连续讲话视频更适合用时间选段和缓存节省额度。文字一致性均与关闭检测时的模型结果比较，不能据此推算其他录音的识别准确率。
+
+### 语音活动检测
+
+适合有长段器乐、环境声或等待画面的视频。设置 `"transcribe_if_missing": true, "vad": true`，有公开字幕时仍优先读字幕。默认关闭 VAD。使用默认设置读取采访、连续朗读或需要逐字核对的内容，可减少误删风险和额外 CPU 开销。
+
+- **范围**　仅对云端独立 HLS 的 AAC-LC 音轨启用，支持 16～48 kHz 单声道或双声道。短于 4 秒的批次、直接 MP4 和无法解码的格式沿用原有流程。低价模式也能跳过背景声。估算接口不下载音频，按过滤前时长计算。
+- **保留人声**　[解码器](src/cloud/decoder/README.md)和 [Silero VAD](src/cloud/vad.js) 在同一个 Durable Object 内运行。每 32 毫秒逐声道判断，只要一侧可能有人声就保留。对混合音频只考虑连续至少 3 秒的背景声，在语音前后分别保留至少 1.2 秒和 0.9 秒。与数字静音方案比较后只用其中一个，避免重复扣减。整批疑似背景声可跳过模型调用。极低音量且检测到人声时，标准模式还会对送去转写的音频做一次限幅增益，使用 16 kHz PCM WAV，增益记录在 `transcript.vad.gain_db`。
+- **复核**　`transcript.vad.status` 为 `applied` 时，`transcript.silence.intervals` 中的 `reason: "vad"` 表示推测的背景声。为 `uncertain` 时，本批有疑似人声却缺少高置信度语音，仅去除确认的数字静音。其余状态有 `unchanged`、`short`、`silent` 和 `unavailable`。歌声、远处说话或强噪声遮盖下的人声仍可能误判。可根据原始时间区间关闭 `vad` 复核，或用 `"skip_silence": false` 同时关闭两种过滤和增益。复核使用独立缓存，可能再次消耗额度。
+
+以下发布前测试在相同音轨和语言提示下对照默认静音检测与额外开启 VAD 的结果。用量来自本地开发版连接真实 Workers AI 标准模型，整批跳过时没有调用模型。CPU 来自单独的 [Cloudflare Preview](https://developers.cloudflare.com/workers/previews/) 中 `Recognition` 对象的 `$workers.cpuTimeMs`。两组测试分开进行，CPU 只覆盖接收样本、检测和封装，不含 X 下载与转写。除雨声外，样本均约 47.8 秒。
+
+| 音频 | 默认 Neurons | VAD Neurons | 节省 | 对象 CPU 毫秒，默认 → VAD |
+| --- | ---: | ---: | ---: | ---: |
+| [实录雨声](https://commons.wikimedia.org/wiki/File:Rain.ogg) 10.355 秒 | 8.049 | 0 | 100% | 未测 |
+| 持续粉红噪声 | 37.172 | 0 | 100% | 11 → 285，复测 14 → 239 |
+| [钢琴独奏](https://commons.wikimedia.org/wiki/File:Pleasant_Moments_Piano_Roll.ogg) | 37.175 | 2.346 | 93.7% | 6 → 480 |
+| 英文加钢琴 | 37.175 | 14.203 | 61.8% | 5 → 489 |
+| 中文衰减 30 dB 加底噪 | 37.172 | 14.624 | 60.7% | 6 → 256 |
+| 中文衰减 30 dB 加钢琴 | 37.175 | 17.848 | 52.0% | 未测 |
+| 中文衰减 50 dB 加底噪 | 37.180 | 12.137 | 67.4% | 6 → 234 |
+
+每种语言使用三句合成语音，中间留有较长间隔。英文转写文字一致。极轻中文在未加增益的初测中漏掉句首，增加 45 dB 后三句话均读出，仍有“带”和“戴”的同音字错误。上述 CPU 测试共 6 对请求，临时入口 Worker 记录为 0～1 毫秒。之后补充了不确定时回退的判断，复核了上述音轨的裁切结果，未重新测量云端 CPU。
+
+另将[公开朗读视频](https://x.com/i/status/2012490445998129463)中的三段语音分别混入四组不同音量的实录雨声。最强遮盖下初版漏掉两段，加入回退后保留了全部 12 个标记区间，最难的一组不节省额度。此项只核对音频是否被裁掉。对连续朗读原片扫描 36 批，VAD 没有额外跳过音频。节省比例取决于音轨中的非语音占比。
 
 ### 评论
 
@@ -218,11 +305,12 @@ npm run --silent read -- "https://x.com/i/status/1598014522098208769" --comments
 
 ## 首次部署与连接
 
-准备一个 Cloudflare 账号、Node.js 22.19 或更新版本以及 [Wrangler CLI](https://developers.cloudflare.com/workers/wrangler/install-and-update/)。项目无需额外的运行时 npm 依赖。
+准备一个 Cloudflare 账号、Node.js 22.19 或更新版本以及 [Wrangler CLI](https://developers.cloudflare.com/workers/wrangler/install-and-update/)。以下命令部署 v1.8.0 云端识别版。普通版无需安装语音检测依赖。
 
 ```sh
-git clone --branch v1.7.1 https://github.com/averwyn/chatgpt-x-reader.git
+git clone --branch v1.8.0 https://github.com/averwyn/chatgpt-x-reader.git
 cd chatgpt-x-reader
+npm ci --ignore-scripts
 npm test
 wrangler login
 wrangler deploy --config wrangler.ai.toml --keep-vars
@@ -276,6 +364,9 @@ MCP 入口为 `POST /mcp`。在浏览器直接打开地址会收到 HTTP 405。�
 | 命令 | 用途 |
 | --- | --- |
 | `npm test` | 离线检查正文、上下文、媒体边界、评论分页、MCP 兼容性和平台隔离 |
+| `npm run quota` | 对照账号免费额度与当前插件预算，估算每天的转写分钟数和图片张数，无需联网 |
+| `npm run smoke:silence` | 使用本机 FFmpeg 离线生成并独立解码 AAC 样本，检查静音、底噪、短音和单声道发声的双声道录音，逐点比对保留的音频。不调用 AI |
+| `npm run smoke:vad` | 通过本机 FFmpeg、云端版的两个 Wasm 模块离线检查底噪过滤。追加 `-- voice.wav` 可用以人声开头的本地录音检查右声道衰减 50 dB 后的保留范围、增益与低价模式，不上传音频 |
 | `npm run smoke` | 本地联网检查长文、短帖、推文串、引用和回复、图片、带字幕和无字幕的视频、两种评论排序 |
 | `npm run smoke:recognition` | 安装本地模型后，联网检查图片 OCR、已有字幕优先、无字幕音轨连续两批转写及混合评论 |
 | `npm run smoke:recognition -- --http` | 在另一终端运行 `npm run dev:local` 后，验证本地 HTTP 服务 |

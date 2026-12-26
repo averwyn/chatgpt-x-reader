@@ -28,13 +28,15 @@ async function call(method,params) {
 
 const initialized = await call("initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"reader-smoke",version:"1.0.0"}});
 console.log("MCP",initialized.serverInfo);
-assert.equal(initialized.serverInfo.version,"1.7.1");
+assert.equal(initialized.serverInfo.version,"1.8.0");
 const reader = (await call("tools/list")).tools.find(t => t.name==="read_x_post");
-for (const option of ["include_thread","include_images","include_subtitles","include_comments","include_ocr","transcribe_if_missing"]) {
+for (const option of ["include_thread","include_images","include_subtitles","include_comments","include_ocr","transcribe_if_missing","estimate_transcription"]) {
   assert.equal(reader?.inputSchema.properties[option]?.type,"boolean");
 }
 assert.equal(reader.inputSchema.properties.subtitle_segment?.minimum,1);
 assert.equal(reader.inputSchema.properties.comments_pages?.maximum,3);
+assert.deepEqual(reader.inputSchema.properties.speech_mode?.enum,["standard","economy"]);
+assert.equal(reader.inputSchema.properties.vad?.default,false);
 const cases = [
   ["thedankoe","2010751592346030461",30000],
   ["mattshumer_","2021256989876109403",25000],
@@ -161,6 +163,18 @@ for (const [id,lang,count,start,end] of [
   assert.equal(s.cues[0]?.start_ms,start);
   assert.equal(s.cues.at(-1)?.end_ms,end);
   assert.ok(s.cues.every(c=>c.text && c.end_ms>c.start_ms));
+}
+
+{
+  const {transcript:t}=await extra("2012490445998129463",{estimate_transcription:true,
+    speech_mode:"economy",audio_start_seconds:96,audio_end_seconds:192});
+  assert.equal(t.status,"estimated");
+  assert.equal(t.usage,undefined);
+  assert.equal(t.plan.start_ms,96000);
+  assert.equal(t.plan.end_ms,192000);
+  assert.equal(t.plan.estimated_neurons,65.824);
+  assert.equal(t.plan.estimated_budget_neurons,67.882);
+  console.log("96s speech quote",t.plan.estimated_neurons,"Neurons, no inference");
 }
 
 {

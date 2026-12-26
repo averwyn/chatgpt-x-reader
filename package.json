@@ -1,15 +1,21 @@
 {
   "name": "chatgpt-x-reader",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "node --test",
     "dev:local": "node scripts/local.mjs",
     "read": "node scripts/local.mjs --read",
+    "quota": "node scripts/quota.mjs",
+    "smoke:silence": "node scripts/smoke-silence.mjs",
+    "smoke:vad": "node scripts/smoke-vad.mjs",
     "smoke:recognition": "node scripts/smoke-recognition.mjs",
     "smoke:cloud": "node scripts/smoke-recognition.mjs --cloud",
     "smoke:cpu": "node scripts/smoke-recognition.mjs --cpu --cloud",
     "smoke": "node scripts/smoke.mjs"
+  },
+  "dependencies": {
+    "@kuralle-syrinx/silero-vad": "6.1.0"
   }
 }

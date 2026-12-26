@@ -169,6 +169,76 @@ test("missing usage retains the reservation, repeated inputs are free, language 
   assert.equal((await speak("en")).error,"daily_limit");
 });
 
+const duration=ms=>({"X-Media-Duration-Ms":String(ms)});
+const cheap={text:"Good morning. 早上好！",words:[
+  {word:"Good",start:0,end:0.5},{word:" morning.",start:0.6,end:1.5},
+  {word:" 早上好！",start:1.6,end:2.98}
+]};
+
+test("known speech duration reserves only one window and reconciles before the next one",async ()=>{
+  let runs=0;
+  const c=client(async()=>{runs++;return speech;},"6");
+  const send=body=>c.call(body,"/asr","audio/mp4",duration(3008));
+  assert.equal((await send("first")).usage?.neurons,2.338);
+  assert.equal((await send("second")).status,200);
+  assert.equal((await send("third")).error,"daily_limit");
+  assert.equal((await send("first")).usage.neurons,0);
+  assert.equal(runs,2);
+  assert.equal(c.record().used,4.676);
+});
+
+test("economy is explicit, separates cache keys and labels unreported usage as an estimate",async ()=>{
+  const jobs=[];
+  const c=client(async(name,input)=>{jobs.push({name,input});return jobs.length===1 ? cheap : speech;});
+  const send=mode=>c.call("abc","/asr"+mode,"audio/mp4",duration(3000));
+  const r=await send("?mode=economy");
+  assert.equal(jobs[0].name,"@cf/openai/whisper");
+  assert.deepEqual(jobs[0].input,{audio:[97,98,99]});
+  assert.equal(r.usage.neurons,undefined);
+  assert.equal(r.usage.estimated_neurons,2.057);
+  assert.equal(c.record().used,3.086);
+  assert.deepEqual(r.cues,[{start_ms:0,end_ms:1500,text:"Good morning."},{start_ms:1600,end_ms:2980,text:"早上好！"}]);
+  assert.equal((await send("?mode=economy")).usage.neurons,0);
+  assert.equal((await send("")).usage.cached,false);
+  assert.equal(jobs.length,2);
+});
+
+test("economy refuses unknown durations, oversized arrays, unsupported settings and suspicious speech without retry",async ()=>{
+  let runs=0;
+  const c=client(async()=>++runs===1 ? {text:"thanks",words:[{word:"thanks",start:0,end:28.98}]} :
+    {text:"thanks ".repeat(30),words:Array.from({length:30},(_,i)=>({word:"thanks",start:i/10,end:(i+1)/10}))});
+  const path="/asr?mode=economy";
+  for (const [route,mime,ms,body] of [[path,"audio/mp4"],[path,"video/mp4",3000],
+    [path,"audio/mp4",61000],[path,"audio/mp4",3000,new Uint8Array(1024*1024+1)],
+    [path+"&language=zh","audio/mp4",3000],["/asr?mode=foo","audio/mp4",3000],["/ocr?mode=economy","image/png",3000]]) {
+    assert.ok((await c.call(body ?? "abc",route,mime,ms ? duration(ms) : {})).status>=400);
+  }
+  assert.equal(runs,0);
+  for (const body of ["silence","loop"]) {
+    const res=await c.call(body,path,"audio/mp4",duration(3000));
+    assert.equal(res.error,"unreliable_transcript");
+    assert.equal(res.cues,undefined);
+    assert.equal((await c.call(body,path,"audio/mp4",duration(3000))).error,res.error);
+  }
+  assert.equal(runs,2);
+  c.advance(16*60*1000);
+  await c.call("silence",path,"audio/mp4",duration(3000));
+  assert.equal(runs,3);
+});
+
+test("only a short zero-duration tail can be discarded after a timed prefix",async ()=>{
+  const badEnd={text:"Good morning. Thank you.",words:[
+    {word:"Good",start:0,end:4.2},{word:"morning.",start:4.2,end:8.9},
+    {word:"Thank",start:8.9,end:8.9},{word:"you.",start:9.9,end:10}
+  ]};
+  const c=client(async()=>badEnd);
+  const send=ms=>c.call("abc","/asr?mode=economy","audio/mp4",duration(ms));
+  const page=await send(10000);
+  assert.equal(page.omitted_from_ms,8900);
+  assert.deepEqual(page.cues,[{start_ms:0,end_ms:8900,text:"Good morning."}]);
+  assert.equal((await send(24000)).error,"unreliable_transcript");
+});
+
 test("account quota, model restrictions and transient errors have different safe fallbacks",async t=>{
   let calls=0;
   const c=client(async()=>{calls++;throw Error("3036: private provider details");});
