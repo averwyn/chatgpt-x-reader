@@ -28,7 +28,7 @@ async function call(method,params) {
 
 const initialized = await call("initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"reader-smoke",version:"1.0.0"}});
 console.log("MCP",initialized.serverInfo);
-assert.equal(initialized.serverInfo.version,"1.5.0");
+assert.equal(initialized.serverInfo.version,"1.6.0-dev");
 assert.ok((await call("tools/list")).tools.some(t => t.name==="read_x_post"));
 const cases = [
   ["thedankoe","2010751592346030461",30000],
@@ -69,5 +69,34 @@ for (const [user,id,minArticleLength] of cases) {
     console.log("Verified",paragraphs.length,"nonempty blocks in order, including first and last.");
   } else {
     assert.ok(data.text.length >= 20);
+  }
+}
+
+// Use real threads with a known root and tail. Validate both directions
+// around a middle post, and a reply that quotes a different target.
+for (const [user,id,before,after,first,last] of [
+  ["gro_tsen","1586032274130104325",2,3,"1586032269877444608","1586032279943610369"],
+  ["jakemor","1549281861687451648",0,30,"1549281861687451648","1549281885112647680"],
+  ["Ignacio41586970","2122980933049389144",0,0,"2122980933049389144","2122980933049389144"]
+]) {
+  const result = await call("tools/call",{name:"read_x_post",arguments:{
+    url:"https://x.com/"+user+"/status/"+id,include_thread:true
+  }});
+  const data = JSON.parse(result.content[0].text);
+  const ctx = data.thread;
+  console.log({id,source:data.source,status:ctx?.status,before:ctx?.before.length,after:ctx?.after.length,
+    quote:data.quote?.id,replyTo:data.reply_to?.id,errors:data.upstream_errors});
+  if (result.isError || !ctx || ctx.status==="unavailable") {process.exitCode=1; continue;}
+  assert.equal(ctx.before.length,before);
+  assert.equal(ctx.after.length,after);
+  const sequence = [...ctx.before,{id,author:data.author},...ctx.after];
+  assert.equal(sequence[0].id,first);
+  assert.equal(sequence.at(-1).id,last);
+  assert.equal(new Set(sequence.map(p=>p.id)).size,sequence.length);
+  assert.ok(sequence.every(p=>p.author.toLowerCase()===user.toLowerCase()));
+  if (id==="2122980933049389144") {
+    assert.equal(data.quote?.id,"2108952286030356925");
+    assert.equal(data.reply_to?.id,"2122925042400895056");
+    assert.ok(data.quote.text && data.reply_to.text);
   }
 }

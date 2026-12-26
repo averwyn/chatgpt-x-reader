@@ -4,7 +4,7 @@
 
 把公开的 X（Twitter）帖子链接发给 ChatGPT，读取普通帖和 X 长文章，保留作者、标题、段落、列表、引用、外链和可定位的插图。服务运行在 Cloudflare Workers 上，部署后无需保持电脑开机。
 
-**v1.5.0** 优先读取结构化长文。只拿到网页预览时，工具会明确标记。若嵌入卡片只剩短链和作者署名，工具会报告未读到正文。
+**v1.6.0-dev 开发分支** 在 [v1.5.0](https://github.com/averwyn/chatgpt-x-reader/tree/v1.5.0) 的长文读取功能上增加了按需读取同一作者的推文串、区分回复与引用、保留媒体说明等能力。下文中的新参数只适用于本分支构建的 Worker。
 
 ## 在 ChatGPT 中使用
 
@@ -16,21 +16,40 @@
 
 支持 `x.com`、`twitter.com` 的帖子链接，包含 `/photo/1`、`/video/1` 后缀也可以。每次传入一个链接。独立文章页、主页和 `t.co` 短链需要先取得对应的帖子链接。
 
-当前版本只读取指定帖子。作者的连续发帖、引用的另一条帖子、评论、图片中的文字和视频内容均不在本版读取范围内。
+可以直接粘贴只含一条 X 帖子链接的分享文案。默认读取指定帖子，附带上游提供的第一层引用摘要 `quote` 和回复对象 `reply_to`。媒体的原有文字说明可从 `media_details[].alt` 读取。服务不执行图片识别、视频转写或评论区抓取。
 
-## 首次部署与连接
+### 读取作者的连续发帖
 
-准备一个 Cloudflare 账号及可用的 [Wrangler CLI](https://developers.cloudflare.com/workers/wrangler/install-and-update/)。本项目使用 Node.js 22.19 或更新版本开发，无需额外的运行时 npm 依赖。
+例如，在 ChatGPT 中发出「请按顺序读完这位作者的推文串，把引用内容单独说明」并附上中间一帖。MCP 客户端可使用同一个 `read_x_post` 工具。
 
-```sh
-git clone https://github.com/averwyn/chatgpt-x-reader.git
-cd chatgpt-x-reader
-npm test
-wrangler login
-wrangler deploy --keep-vars
+```json
+{
+  "url": "https://x.com/gro_tsen/status/1586032274130104325",
+  "include_thread": true
+}
 ```
 
-部署前确认 [wrangler.toml](wrangler.toml) 中的名称。若同一账号下已有同名 Worker，请先确认更新目标，或换用不同名称。部署完成后，把输出的 HTTPS 地址加上 `/mcp`。
+按 `thread.before`、主帖、`thread.after` 的顺序阅读。服务通过 [FxTwitter 推文串接口](https://docs.fxembed.com/api/twitter/operations/2threadid/) 获取候选帖，按作者身份和回复关系连接。其他作者的上文单列在 `reply_to`，引用帖单列在 `quote`。上下文只提供摘要，原帖的 `article` 和 `text` 单独保留。
+
+| `thread.status` | 含义 |
+| --- | --- |
+| `available` | 已核对部分连续关系，上游可能漏掉其他帖子 |
+| `single` | 上游没有提供可连接的同作者帖子 |
+| `partial` | 有分叉、缺失、无法读取或长度限制，只展示可确认的部分 |
+| `unavailable` | 无法取得整串，主帖仍按原有逻辑读取 |
+
+上下文最多返回 40 条相邻帖子，摘要合计约 24,000 字符，每条最多 3,000 字符。请分别检查主帖的 `status` 和推文串的 `thread.status`。省略 `include_thread` 或传入 `false` 不会请求整串。
+
+## 开发分支测试与连接
+
+从已检出本开发分支的项目目录运行以下命令，使用 Node.js 22.19 或更新版本和 [Wrangler CLI](https://developers.cloudflare.com/workers/wrangler/install-and-update/)。无需额外的运行时 npm 依赖。
+
+```sh
+npm test
+wrangler dev --local
+```
+
+部署前请先通过 `wrangler login` 登录，确认 [wrangler.toml](wrangler.toml) 中的名称。如果同一账号下已有同名 Worker，可用不同名称单独部署开发版。首次部署使用 `wrangler deploy --keep-vars`，更新已有服务请参阅下方的升级步骤。部署完成后，把输出的 HTTPS 地址加上 `/mcp`。
 
 1. 打开 [ChatGPT Plugins](https://chatgpt.com/plugins)，选择 **+ → Add custom MCP server**。
 2. 填入下表信息。阅读页面中的权限及风险说明后，创建并安装插件。
@@ -78,7 +97,7 @@ MCP 入口为 `POST /mcp`。在浏览器直接打开地址会收到 HTTP 405。�
 | 命令 | 用途 |
 | --- | --- |
 | `npm test` | 离线测试正文缺失、来源切换、MCP 兼容性和平台隔离 |
-| `npm run smoke` | 本地运行服务，联网读取两篇公开长文和两条短帖 |
+| `npm run smoke` | 本地联网检查两篇长文、两条短帖、两个推文串及一条同时含回复与引用的帖子 |
 | `npm run smoke -- https://你的-Worker-域名/mcp` | 通过 HTTP 检查指定部署 |
 
 联网测试按原顺序逐段对照 FxTwitter 的响应，并检查标题、封面和配图。公开帖子可能变化，上游也可能限流。与上游一致只说明解析过程中没有丢掉相应内容。
@@ -91,7 +110,7 @@ MCP 入口为 `POST /mcp`。在浏览器直接打开地址会收到 HTTP 405。�
 
 目前只注册 X。小红书、Reddit 等平台可在 `src/platforms/` 中新增模块，提供 `platform`、`toolName`、`description`、`invalidUrl` 和两个方法。
 
-- `parse(url)` 校验平台链接，返回规范化目标或 `null`。只向已知服务发起请求。
+- `parse(url, args)` 校验平台链接，返回规范化目标或 `null`。只向已知服务发起请求。需要额外参数时，通过 `options` 声明参数 Schema，使用 `validate(args)` 校验。
 - `read(target)` 通过获准使用的来源读取内容，返回 `status`、`coverage`、原文地址、作者、正文及来源等可用字段。
 
 在 [worker.js](worker.js) 的适配器数组中注册，并参考[平台隔离测试](test/protocol.test.js)验证分发逻辑。

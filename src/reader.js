@@ -1,11 +1,11 @@
 // An adapter owns one platform's URL validation and content retrieval.
-// parse(url) returns a safe, normalized target or null. read(target) must
+// parse(url, args) returns a safe, normalized target or null. read(target) must
 // never pass an arbitrary client-supplied URL to the network.
 export function createReader(adapters, serverInfo) {
-  const tools = adapters.map(({toolName, description}) => ({
+  const tools = adapters.map(({toolName, description, options}) => ({
     name: toolName,
     description,
-    inputSchema: {type:"object", properties:{url:{type:"string"}}, required:["url"]},
+    inputSchema: {type:"object", properties:{...options,url:{type:"string"}}, required:["url"]},
     annotations: {readOnlyHint:true, destructiveHint:false, openWorldHint:true}
   }));
   const byTool = new Map(adapters.map(adapter => [adapter.toolName, adapter]));
@@ -35,11 +35,13 @@ export function createReader(adapters, serverInfo) {
         case "tools/list": result = {tools}; break;
         case "tools/call": {
           const adapter = byTool.get(msg.params?.name);
-          const url = msg.params?.arguments?.url;
-          if (!adapter || typeof url !== "string") return fail(-32602, "Invalid tool or arguments");
-          const target = adapter.parse(url.trim());
+          const args = msg.params?.arguments;
+          if (!adapter || typeof args?.url !== "string" || (adapter.validate && !adapter.validate(args))) {
+            return fail(-32602, "Invalid tool or arguments");
+          }
           let data;
           try {
+            const target = adapter.parse(args.url.trim(),args);
             data = target ? await adapter.read(target) : {status:"unavailable", coverage:adapter.invalidUrl};
           } catch {
             data = {status:"unavailable", coverage:"读取失败，未取得可验证的正文。"};
